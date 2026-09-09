@@ -94,6 +94,11 @@ class PaprikaClient:
             content = gzip.decompress(content)
         return json.loads(content)
 
+    def _post_gzip_array(self, path: str, items: list[dict]) -> dict:
+        """POST a gzip-compressed JSON array as Paprika multipart data."""
+        payload = gzip.compress(json.dumps(items).encode("utf-8"))
+        return self._request("POST", path, files={"data": ("data", payload)})
+
     # --- Public API methods ---
 
     def get_sync_status(self) -> dict:
@@ -124,6 +129,64 @@ class PaprikaClient:
         """Return all meal plan entries."""
         return self._request("GET", "/v2/sync/meals/")["result"]
 
+    def list_menus(self) -> list:
+        """Return all saved menus."""
+        return self._request("GET", "/v2/sync/menus/")["result"]
+
+    def list_menu_items(self) -> list:
+        """Return all items across all saved menus."""
+        return self._request("GET", "/v2/sync/menuitems/")["result"]
+
+    def create_menu(
+        self,
+        name: str,
+        days: int,
+        notes: str = "",
+        order_flag: int = 0,
+    ) -> dict:
+        """Create a saved menu and return its generated fields."""
+        if days < 1:
+            raise ValueError("days must be at least 1")
+        menu = {
+            "uid": str(uuid.uuid4()).upper(),
+            "name": name,
+            "notes": notes,
+            "days": days,
+            "order_flag": order_flag,
+            "deleted": False,
+        }
+        response = self._post_gzip_array("/v2/sync/menus/", [menu])
+        return {"result": response.get("result"), "menu": menu}
+
+    def create_menu_item(
+        self,
+        menu_uid: str,
+        name: str,
+        day: int,
+        recipe_uid: str | None = None,
+        order_flag: int = 0,
+        type_uid: str = "",
+        scale: str | None = None,
+        is_ingredient: bool = False,
+    ) -> dict:
+        """Create an item in a saved menu and return its generated fields."""
+        if day < 1:
+            raise ValueError("day must be at least 1")
+        item = {
+            "uid": str(uuid.uuid4()).upper(),
+            "menu_uid": menu_uid,
+            "recipe_uid": recipe_uid,
+            "name": name,
+            "day": day,
+            "order_flag": order_flag,
+            "type_uid": type_uid,
+            "scale": scale,
+            "is_ingredient": is_ingredient,
+            "deleted": False,
+        }
+        response = self._post_gzip_array("/v2/sync/menuitems/", [item])
+        return {"result": response.get("result"), "menu_item": item}
+
     def create_grocery_item(
         self,
         list_uid: str,
@@ -151,9 +214,4 @@ class PaprikaClient:
             "separate": separate,
             "list_uid": list_uid,
         }
-        payload = gzip.compress(json.dumps([item]).encode("utf-8"))
-        return self._request(
-            "POST",
-            "/v2/sync/groceries/",
-            files={"data": ("data", payload)},
-        )
+        return self._post_gzip_array("/v2/sync/groceries/", [item])

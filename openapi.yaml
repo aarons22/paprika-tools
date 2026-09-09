@@ -1,7 +1,7 @@
 openapi: "3.0.3"
 info:
   title: Paprika Recipe Manager API
-  version: "2.0.0"
+  version: "2.1.0"
   description: >
     Unofficial API for the Paprika Recipe Manager application.
     Documented from real API traffic (API_REFERENCE.md) and supplemented
@@ -531,6 +531,127 @@ components:
           format: binary
           description: Gzip-compressed JSON array of MealPlan objects.
 
+    # --- Menus ---
+    Menu:
+      type: object
+      required: [uid, name, days]
+      properties:
+        uid:
+          type: string
+          description: Uppercase UUID4, client-generated for new menus.
+          example: "1932CE67-13FD-4147-9AB1-1266026182A4"
+        name:
+          type: string
+          description: Menu display name.
+          example: "Weeknight Dinners"
+        notes:
+          type: string
+          description: Free-text notes for the menu.
+          default: ""
+        days:
+          type: integer
+          minimum: 1
+          description: Number of days displayed by the menu.
+          example: 5
+        order_flag:
+          type: integer
+          description: Display ordering hint.
+          default: 0
+        deleted:
+          type: boolean
+          description: Soft-delete flag used when updating a menu.
+          default: false
+
+    MenuListResult:
+      type: object
+      properties:
+        result:
+          type: array
+          items:
+            $ref: '#/components/schemas/Menu'
+
+    MenuUploadBody:
+      type: object
+      description: >
+        Multipart form upload for creating or updating menus. The `data` field
+        must contain a gzip-compressed JSON array of Menu objects. Client must
+        generate a new UUID4 (uppercase) for each new menu.
+      required: [data]
+      properties:
+        data:
+          type: string
+          format: binary
+          description: Gzip-compressed JSON array of Menu objects.
+
+    MenuItem:
+      type: object
+      required: [uid, menu_uid, name, day]
+      properties:
+        uid:
+          type: string
+          description: Uppercase UUID4, client-generated for new menu items.
+          example: "A2EC7925-1CFD-4150-9C32-49124F5395E2"
+        menu_uid:
+          type: string
+          description: UID of the menu containing this item.
+          example: "1932CE67-13FD-4147-9AB1-1266026182A4"
+        recipe_uid:
+          type: string
+          nullable: true
+          description: UID of the associated recipe, or null for a text-only item.
+          default: null
+        name:
+          type: string
+          description: Menu item display name.
+          example: "Grilled Chicken"
+        day:
+          type: integer
+          minimum: 1
+          description: One-based day position within the menu.
+          example: 1
+        order_flag:
+          type: integer
+          description: Display order within the same day.
+          default: 0
+        type_uid:
+          type: string
+          description: Paprika meal-type UID, such as the account's Dinner type.
+          default: ""
+        scale:
+          type: string
+          nullable: true
+          description: Serving size adjustment factor.
+          default: null
+        is_ingredient:
+          type: boolean
+          description: Whether this is an ingredient entry rather than a full recipe.
+          default: false
+        deleted:
+          type: boolean
+          description: Soft-delete flag used when updating a menu item.
+          default: false
+
+    MenuItemListResult:
+      type: object
+      properties:
+        result:
+          type: array
+          items:
+            $ref: '#/components/schemas/MenuItem'
+
+    MenuItemUploadBody:
+      type: object
+      description: >
+        Multipart form upload for creating or updating menu items. The `data`
+        field must contain a gzip-compressed JSON array of MenuItem objects.
+        Client must generate a new UUID4 (uppercase) for each new item.
+      required: [data]
+      properties:
+        data:
+          type: string
+          format: binary
+          description: Gzip-compressed JSON array of MenuItem objects.
+
     # --- Pantry ---
     PantryItem:
       type: object
@@ -839,6 +960,82 @@ paths:
               schema:
                 $ref: '#/components/schemas/BoolResult'
 
+  # --- Menus ---
+  /menus/:
+    get:
+      operationId: listMenus
+      summary: List saved menus
+      description: Returns all saved menus, including their day counts and display order.
+      tags: [menus]
+      responses:
+        "200":
+          description: List of all saved menus.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MenuListResult'
+
+    post:
+      operationId: createMenus
+      summary: Create or update saved menus
+      description: >
+        Creates or updates one or more saved menus. The request body must be a
+        gzip-compressed JSON array of Menu objects sent as multipart/form-data.
+        Client must generate an uppercase UUID4 for each new menu.
+      tags: [menus]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/MenuUploadBody'
+      responses:
+        "200":
+          description: Menus created or updated successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BoolResult'
+
+  /menuitems/:
+    get:
+      operationId: listMenuItems
+      summary: List saved menu items
+      description: >
+        Returns all items across all saved menus. Join items to menus using
+        `menu_uid`; `recipe_uid` is null for text-only entries.
+      tags: [menus]
+      responses:
+        "200":
+          description: List of all saved menu items.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MenuItemListResult'
+
+    post:
+      operationId: createMenuItems
+      summary: Create or update saved menu items
+      description: >
+        Creates or updates one or more menu items. The request body must be a
+        gzip-compressed JSON array of MenuItem objects sent as multipart/form-data.
+        Client must generate an uppercase UUID4 for each new item and provide
+        the containing menu's `menu_uid`.
+      tags: [menus]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/MenuItemUploadBody'
+      responses:
+        "200":
+          description: Menu items created or updated successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BoolResult'
+
   # --- Pantry ---
   /pantry/:
     get:
@@ -869,5 +1066,7 @@ tags:
     description: Grocery lists and items
   - name: meals
     description: Meal planning
+  - name: menus
+    description: Reusable saved menus and their items
   - name: pantry
     description: Pantry inventory management

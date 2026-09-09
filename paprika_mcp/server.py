@@ -144,6 +144,82 @@ def get_meals_for_date(date: str) -> list[dict]:
 
 
 @mcp.tool()
+def list_menus() -> list[dict]:
+    """List all reusable saved menus.
+
+    Returns each menu's uid, name, notes, number of days, and display order.
+    Use list_menu_items(menu_uid) to retrieve the meals in a specific menu.
+    """
+    return _client().list_menus()
+
+
+@mcp.tool()
+def list_menu_items(menu_uid: str | None = None) -> list[dict]:
+    """List items from reusable saved menus.
+
+    Args:
+        menu_uid: Optional menu UID. When omitted, returns items from every menu.
+    """
+    items = _client().list_menu_items()
+    if menu_uid is not None:
+        items = [item for item in items if item.get("menu_uid") == menu_uid]
+    return items
+
+
+@mcp.tool()
+def create_menu(
+    name: str,
+    days: int,
+    notes: str = "",
+    order_flag: int = 0,
+) -> dict:
+    """Create a reusable saved menu.
+
+    Args:
+        name: Menu display name.
+        days: Number of days in the menu; must be at least 1.
+        notes: Optional free-text notes.
+        order_flag: Display ordering hint.
+    """
+    return _client().create_menu(name=name, days=days, notes=notes, order_flag=order_flag)
+
+
+@mcp.tool()
+def add_menu_item(
+    menu_uid: str,
+    name: str,
+    day: int,
+    recipe_uid: str | None = None,
+    order_flag: int = 0,
+    type_uid: str = "",
+    scale: str | None = None,
+    is_ingredient: bool = False,
+) -> dict:
+    """Add a recipe or text-only meal to a reusable saved menu.
+
+    Args:
+        menu_uid: UID of the containing menu.
+        name: Menu item display name.
+        day: One-based day position within the menu.
+        recipe_uid: Optional recipe UID; omit for a text-only menu item.
+        order_flag: Display order within the day.
+        type_uid: Optional Paprika meal-type UID.
+        scale: Optional serving-size scale.
+        is_ingredient: Whether the entry represents an ingredient.
+    """
+    return _client().create_menu_item(
+        menu_uid=menu_uid,
+        name=name,
+        day=day,
+        recipe_uid=recipe_uid,
+        order_flag=order_flag,
+        type_uid=type_uid,
+        scale=scale,
+        is_ingredient=is_ingredient,
+    )
+
+
+@mcp.tool()
 def add_grocery_item(
     list_uid: str,
     name: str,

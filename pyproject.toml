@@ -20,3 +20,6 @@ paprika-mcp = "paprika_mcp.cli:main"
 [build-system]
 requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["paprika_mcp*"]

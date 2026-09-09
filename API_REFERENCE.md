@@ -33,15 +33,19 @@ to the underlying API. Meal-plan writes are intentionally not exposed.
 
 **Read helpers:**
 - `get_meals_for_date(date)` - Return meal plan entries for a specific `YYYY-MM-DD` date with `meal_type_name` added.
+- `list_menus()` - Return all reusable saved menus.
+- `list_menu_items(menu_uid?)` - Return saved-menu items, optionally filtered by menu UID.
 
 **Writes (limited):**
 - `add_grocery_item(list_uid, name, quantity?, instruction?, purchased?, ingredient?, order_flag?, separate?, recipe_uid?)`
   - `list_uid` is required.
   - `ingredient` defaults to `name.lower()` when omitted.
   - `aisle` is always sent as an empty string to allow Paprika auto-assignment.
+- `create_menu(name, days, notes?, order_flag?)`
+- `add_menu_item(menu_uid, name, day, recipe_uid?, order_flag?, type_uid?, scale?, is_ingredient?)`
 
 **Core read tools:**
-- `get_sync_status`, `list_recipes`, `get_recipe`, `list_categories`, `list_grocery_lists`, `list_grocery_items`, `list_meal_plans`
+- `get_sync_status`, `list_recipes`, `get_recipe`, `list_categories`, `list_grocery_lists`, `list_grocery_items`, `list_meal_plans`, `list_menus`, `list_menu_items`
 
 **CLI update helper:**
 - `paprika-mcp update` pulls the latest git changes, reinstalls the package, and restarts the LaunchAgent if installed.
@@ -335,6 +339,120 @@ data: <gzip-compressed JSON array>
 6. Set `recipe_uid` to link a recipe, or `null` for a text-only meal.
 
 **Soft Delete:** Set `deleted: true` on the entry and POST the array again.
+
+---
+
+### Reusable Saved Menus
+
+Saved menus are reusable, multi-day collections separate from dated meal-plan
+entries. Fetch menus and menu items independently, then join them using
+`MenuItem.menu_uid = Menu.uid`.
+
+#### Get All Menus
+
+```http
+GET /v2/sync/menus/
+Authorization: Bearer <token>
+```
+
+```json
+{
+  "result": [
+    {
+      "uid": "1932CE67-13FD-4147-9AB1-1266026182A4",
+      "name": "Weeknight Dinners",
+      "notes": "",
+      "days": 5,
+      "order_flag": 8
+    }
+  ]
+}
+```
+
+#### Get All Menu Items
+
+```http
+GET /v2/sync/menuitems/
+Authorization: Bearer <token>
+```
+
+```json
+{
+  "result": [
+    {
+      "uid": "A2EC7925-1CFD-4150-9C32-49124F5395E2",
+      "menu_uid": "1932CE67-13FD-4147-9AB1-1266026182A4",
+      "recipe_uid": "07975578-DE1A-42AB-B184-6E8FCB9AB753",
+      "name": "Grilled Chicken",
+      "day": 1,
+      "order_flag": 0,
+      "type_uid": "216713D08860CFA0D9787EA5C6CEBC8A8F5B73777F91C904853AC234BB9DF642",
+      "scale": null,
+      "is_ingredient": false
+    }
+  ]
+}
+```
+
+`recipe_uid` may be null for text-only entries. `day` is one-based.
+
+#### Create or Update Menus
+
+```http
+POST /v2/sync/menus/
+Authorization: Bearer <token>
+Content-Type: multipart/form-data
+
+data: <gzip-compressed JSON array>
+```
+
+```json
+[
+  {
+    "uid": "CLIENT-GENERATED-UPPERCASE-UUID",
+    "name": "Weeknight Dinners",
+    "notes": "",
+    "days": 5,
+    "order_flag": 0,
+    "deleted": false
+  }
+]
+```
+
+#### Create or Update Menu Items
+
+```http
+POST /v2/sync/menuitems/
+Authorization: Bearer <token>
+Content-Type: multipart/form-data
+
+data: <gzip-compressed JSON array>
+```
+
+```json
+[
+  {
+    "uid": "CLIENT-GENERATED-UPPERCASE-UUID",
+    "menu_uid": "CONTAINING-MENU-UID",
+    "recipe_uid": "RECIPE-UID-OR-NULL",
+    "name": "Grilled Chicken",
+    "day": 1,
+    "order_flag": 0,
+    "type_uid": "MEAL-TYPE-UID-OR-EMPTY-STRING",
+    "scale": null,
+    "is_ingredient": false,
+    "deleted": false
+  }
+]
+```
+
+**Notes (verified live 2026-09-08 against a real account):**
+
+1. Both list endpoints return JSON arrays under `result`.
+2. Both write endpoints accept gzip-compressed JSON arrays in multipart field `data`.
+3. Generate uppercase UUID4 identifiers for new menus and items.
+4. A menu item references its parent through `menu_uid` and may optionally reference a recipe through `recipe_uid`.
+5. The `menus` and `menuitems` values returned by `/status/` are change counters, not record counts.
 
 ---
 

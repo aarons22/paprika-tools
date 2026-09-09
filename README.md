@@ -57,6 +57,11 @@ paprika groceries createGroceryItems     # add or update grocery items (gzip mul
 paprika meals listMealPlans              # full meal calendar
 paprika meals createMealPlans            # add or update meal plan entries (gzip multipart)
 
+paprika menus listMenus                   # reusable saved menus
+paprika menus createMenus                 # add or update menus (gzip multipart)
+paprika menuitems listMenuItems            # items across all saved menus
+paprika menuitems createMenuItems          # add or update menu items (gzip multipart)
+
 paprika pantry listPantryItems           # pantry inventory
 
 paprika status getSyncStatus             # change counters for all resource types
@@ -127,6 +132,10 @@ $HOME/.local/bin/paprika-mcp --help
 | `list_grocery_items(list_uid, include_checked?)` | List grocery items for a specific list |
 | `list_meal_plans(start_date?, end_date?)` | List meal plan entries, optionally filtered by date |
 | `get_meals_for_date(date)` | Get meal plan entries for a specific date |
+| `list_menus` | List reusable saved menus |
+| `list_menu_items(menu_uid?)` | List saved-menu items, optionally filtered by menu |
+| `create_menu(name, days, ...)` | Create a reusable saved menu |
+| `add_menu_item(menu_uid, name, day, ...)` | Add a recipe or text-only item to a menu |
 | `add_grocery_item(list_uid, name, ...)` | Add a grocery item to a specific list |
 
 ### Config & Logs
@@ -138,7 +147,7 @@ $HOME/.local/bin/paprika-mcp --help
 
 ### Notes
 
-- Mostly read-only; `add_grocery_item` is the only write tool
+- Write tools are limited to grocery items and reusable saved menus
 - The Paprika API is unofficial and undocumented; see [`API_REFERENCE.md`](./API_REFERENCE.md) for details
 - Tokens are cached on disk and refreshed automatically on 401
 
@@ -146,7 +155,7 @@ $HOME/.local/bin/paprika-mcp --help
 
 ## OpenAPI Spec
 
-`openapi.yaml` is the authoritative machine-readable definition of the Paprika API. It covers authentication, recipes, categories, grocery lists and items, meal plans, pantry, and sync status.
+`openapi.yaml` is the authoritative machine-readable definition of the Paprika API. It covers authentication, recipes, categories, grocery lists and items, meal plans, reusable saved menus, pantry, and sync status.
 
 Use it with any OpenAPI-compatible tooling — code generators, HTTP clients, documentation renderers, or to regenerate the CLI:
 

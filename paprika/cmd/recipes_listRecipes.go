@@ -2,16 +2,16 @@ package cmd
 
 import (
 	"fmt"
-	"os"
-	"github.com/spf13/cobra"
 	"github.com/aarons22/paprika-tools/paprika/internal/client"
 	"github.com/aarons22/paprika-tools/paprika/internal/output"
+	"github.com/spf13/cobra"
+	"os"
 )
 
 var recipesListRecipesCmd = &cobra.Command{
-	Use: "listRecipes",
+	Use:   "listRecipes",
 	Short: "List all recipes (lightweight uid+hash pairs)",
-	Args: cobra.NoArgs,
+	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		baseURL, _ := cmd.Root().PersistentFlags().GetString("base-url")
 		token := os.Getenv("PAPRIKA_TOKEN")
