@@ -29,7 +29,7 @@ For high-level implementation patterns and sync logic, refer to `./CLAUDE.md`.
 ## MCP Tooling (Paprika)
 
 These tools are intentionally curated for agent workflows and are not a 1:1 mapping
-to the underlying API. Pantry, category, menu and photo writes are not exposed.
+to the underlying API. Pantry, category and menu writes are not exposed.
 
 **Rate limiting:** Paprika publishes no rate limits, so `PaprikaClient` paces itself:
 every request (any instance, process-wide) is spaced at least `MIN_REQUEST_INTERVAL`
@@ -40,6 +40,30 @@ instead of blind-retrying.
 
 **Read helpers:**
 - `get_meals_for_date(date)` - Return meal plan entries for a specific `YYYY-MM-DD` date with `meal_type_name` added.
+- `browse_recipes(limit?, offset?, sort_by?, sort_order?, filter_query?, include_fields?, exclude_fields?)`
+  - Full recipe objects (unlike `list_recipes`), paged. `sort_by` is `name`, `created`,
+    `prep_time`, `cook_time` or `rating`. `filter_query` is a case-insensitive substring
+    match over name, ingredients, description and notes. `uid` is always returned.
+  - Returns `{"total", "matched", "returned", "offset", "has_more", "recipes"}`.
+- `search_recipes(query, search_fields?)` - `search_fields` is `name`, `ingredients`,
+  `description` or `all`. Exact name matches sort first, then prefix matches.
+- `filter_recipes_by_ingredient(ingredients, match_mode?)` - substring match per term
+  against the recipe's ingredient text; `match_mode` `all` (default) or `any`.
+- `filter_recipes_by_time(max_prep_time?, max_cook_time?, max_total_time?)` - minutes.
+  Free-text times are parsed ("15 mins", "1 hour 30 minutes", "1h 20m"). Total time is
+  the recipe's `total_time` when set, else prep + cook. Recipes missing a constrained
+  field are skipped.
+- The three search/filter tools and `browse_recipes` return recipe summaries (uid, name,
+  description, times, difficulty, rating, categories, source, `photo_url`,
+  `ingredient_count`, `ingredients_preview`) rather than whole recipes, except
+  `browse_recipes` which returns the full objects.
+
+**Recipe cache:**
+- The search/filter tools read every recipe from
+  `~/Library/Application Support/paprika-mcp/recipes_cache.json` (`RecipeCache`). Each
+  call fetches `GET /v2/sync/recipes/`, compares hashes with the cache, and re-fetches
+  only changed or new recipes; recipes gone from the list are dropped. Writes made through
+  this server invalidate their own uid. Trashed recipes are cached but hidden.
 
 **Writes:**
 
@@ -65,7 +89,31 @@ true delete endpoints (see "No True Deletion" above).
   - `hash` is computed as `sha256(json.dumps(recipe_without_hash, sort_keys=True))`.
   - `in_trash=True` soft-deletes; `in_trash=False` on a later update restores.
   - POSTs the full object to the singular `/v2/sync/recipe/{uid}/` endpoint.
-  - Returns `{"created": bool, "recipe": {...}}` with the recipe as re-fetched.
+  - Photo arguments (all optional): `photo_url` (server downloads a public JPEG/PNG),
+    `photo_base64` + `photo_mime_type` (inline), `generate_image=True` (AI, needs a
+    Replicate token; ignored when a photo is supplied). Omitting all of them keeps the
+    stored photo fields. A bad photo fails before anything is written.
+  - Returns `{"created": bool, "recipe": {...}, "photo_source": "upload" | "ai" | null}`
+    with the recipe as re-fetched; when a photo was sent the re-fetched `photo` filename
+    must match the upload or the tool raises.
+- `delete_recipe(uid, confirm?)`
+  - Without `confirm` returns `{"deleted": false, "confirm_required": true, "uid", "name"}`
+    and writes nothing. With `confirm=true` sets `in_trash: true`, POSTs the recipe, and
+    re-fetches to verify. Already-trashed recipes return `already_in_trash: true`.
+- `set_recipe_image(uid, image_url?, image_base64?, mime_type?)`
+  - Exactly one source: `image_url` (downloaded server-side with a User-Agent, since
+    Wikimedia and some CDNs refuse anonymous requests) or `image_base64` + `mime_type`.
+    JPEG and PNG only, checked by magic bytes.
+  - Sets `photo` to a fresh `<UUID>.jpg|png`, `photo_hash` to the uppercase SHA256 of the
+    bytes, `photo_large` to the same filename, `photo_url` to null, recomputes `hash`, and
+    POSTs the recipe with the bytes in a second multipart field `photo_upload`
+    (filename = `photo`, content type = the image's MIME type). Without `photo_upload`
+    Paprika keeps the old picture.
+  - Returns `{"recipe": {...}}` re-fetched; raises if the stored `photo` differs.
+- `regenerate_recipe_image(uid, custom_instructions?)`
+  - Generates a food photo with Replicate (`black-forest-labs/flux-2-klein-4b`), downloads
+    it, then uploads exactly like `set_recipe_image`. Requires `REPLICATE_API_TOKEN` or
+    `[replicate] api_token` in `config.toml` plus `pip install -e '.[ai]'`.
 - `create_meal_plans(meals)` — `meals` is a list of `{date, type, name?, recipe_uid?, uid?, order_flag?, deleted?}`
   - `type` accepts `0`-`3` or `"Breakfast"`/`"Lunch"`/`"Dinner"`/`"Snack"`; invalid values raise
     `ValueError` before any network call.
@@ -78,9 +126,13 @@ true delete endpoints (see "No True Deletion" above).
   - Returns `{"created": N, "deleted": N, "meals": [...]}` with entries as re-fetched.
 
 **Smoke test:**
-- `scripts/smoke_test_writes.py` exercises all four write tools against the live account
-  (create → update → readback → soft-delete) and cleans up after itself. Run it with the
-  repo venv: `.venv/bin/python scripts/smoke_test_writes.py`.
+- `scripts/smoke_test_writes.py` exercises the write tools (recipes with and without a
+  photo, `set_recipe_image`, `delete_recipe`, meal plans, groceries) and the search tools
+  against the live account, and cleans up after itself. Run it with the repo venv:
+  `.venv/bin/python scripts/smoke_test_writes.py`. AI image tools are skipped unless a
+  Replicate token is configured.
+- Unit tests (`pytest`) run against a fake Paprika API in `tests/conftest.py` and need no
+  credentials.
 
 **Core read tools:**
 - `get_sync_status`, `list_recipes`, `get_recipe`, `list_categories`, `list_grocery_lists`, `list_grocery_items`, `list_meal_plans`

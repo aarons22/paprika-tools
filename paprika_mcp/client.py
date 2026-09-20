@@ -9,6 +9,8 @@ from typing import Optional
 
 import httpx
 
+from .photos import Photo, sniff_photo_type
+
 BASE_URL = "https://www.paprikaapp.com/api"
 
 # The Paprika API is unofficial and publishes no rate limits; pace all
@@ -34,11 +36,20 @@ class PaprikaClient:
     _pace_lock = threading.Lock()
     _last_request_at = 0.0
 
-    def __init__(self, email: str, password: str, token_cache_path: Path | None = None) -> None:
+    def __init__(
+        self,
+        email: str,
+        password: str,
+        token_cache_path: Path | None = None,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
         self.email = email
         self.password = password
         self._token: Optional[str] = None
         self._token_cache_path = token_cache_path
+        # One connection pool per client. `transport` lets tests swap in an
+        # httpx.MockTransport instead of talking to the real API.
+        self._http = httpx.Client(timeout=30, transport=transport, follow_redirects=True)
         self._load_cached_token()
 
     def _load_cached_token(self) -> None:
@@ -89,14 +100,13 @@ class PaprikaClient:
         """Obtain a bearer token using V1 Basic Auth + form data login."""
         self._pace()
         credentials = base64.b64encode(f"{self.email}:{self.password}".encode()).decode()
-        response = httpx.post(
+        response = self._http.post(
             f"{BASE_URL}/v1/account/login/",
             headers={
                 "Authorization": f"Basic {credentials}",
                 "Content-Type": "application/x-www-form-urlencoded",
             },
             data={"email": self.email, "password": self.password},
-            timeout=30,
         )
         response.raise_for_status()
         self._token = response.json()["result"]["token"]
@@ -117,22 +127,20 @@ class PaprikaClient:
         for attempt in range(MAX_ATTEMPTS):
             self._pace()
             token = self._get_token()
-            response = httpx.request(
+            response = self._http.request(
                 method,
                 f"{BASE_URL}{path}",
                 headers={"Authorization": f"Bearer {token}"},
-                timeout=30,
                 **kwargs,
             )
             if response.status_code == 401:
                 self._token = None
                 token = self._authenticate()
                 self._pace()
-                response = httpx.request(
+                response = self._http.request(
                     method,
                     f"{BASE_URL}{path}",
                     headers={"Authorization": f"Bearer {token}"},
-                    timeout=30,
                     **kwargs,
                 )
             if response.status_code != 429 and response.status_code < 500:
@@ -153,14 +161,51 @@ class PaprikaClient:
             content = gzip.decompress(content)
         return json.loads(content)
 
-    def _gzip_upload(self, path: str, payload: dict | list) -> dict:
+    def _gzip_upload(self, path: str, payload: dict | list, photo: Photo | None = None) -> dict:
         """POST gzip-compressed JSON as multipart/form-data field `data`.
 
         Every Paprika write endpoint uses this shape. Recipes take a single
-        object; groceries and meals take an array.
+        object; groceries and meals take an array. A recipe photo rides along
+        in a second multipart field, `photo_upload`, whose filename must match
+        the recipe's `photo` field.
         """
         data = gzip.compress(json.dumps(payload).encode("utf-8"))
-        return self._request("POST", path, files={"data": ("data", data)})
+        files: dict = {"data": ("data", data)}
+        if photo is not None:
+            files["photo_upload"] = (photo.filename, photo.data, photo.mime_type)
+        return self._request("POST", path, files=files)
+
+    def fetch_photo(self, url: str, max_bytes: int = 20 * 1024 * 1024) -> Photo:
+        """Download a JPEG or PNG from a public URL for use as a recipe photo.
+
+        Raises ValueError if the URL is not http(s), the download fails, the
+        response is too large, or the bytes are not a JPEG/PNG. Some hosts
+        (Wikimedia, many CDNs) refuse requests with no User-Agent, so one is
+        always sent.
+        """
+        url = (url or "").strip()
+        if not url.lower().startswith(("http://", "https://")):
+            raise ValueError("photo URL must start with http:// or https://")
+        headers = {
+            "User-Agent": "paprika-mcp/0.1 (+https://github.com/aarons22/paprika-tools)",
+            "Accept": "image/jpeg,image/png,image/*;q=0.8,*/*;q=0.5",
+        }
+        try:
+            response = self._http.get(url, headers=headers)
+        except httpx.HTTPError as exc:
+            raise ValueError(f"could not download {url}: {exc}") from exc
+        if response.status_code != 200:
+            raise ValueError(f"could not download {url}: HTTP {response.status_code}")
+        content = response.content
+        if len(content) > max_bytes:
+            raise ValueError(f"image at {url} is larger than {max_bytes} bytes")
+        kind = sniff_photo_type(content)
+        if kind is None:
+            raise ValueError(
+                f"the content at {url} is not a JPEG or PNG ({len(content)} bytes, "
+                f"content-type {response.headers.get('content-type', 'unknown')})"
+            )
+        return Photo.from_bytes(content, kind)
 
     # --- Public API methods ---
 
@@ -238,14 +283,18 @@ class PaprikaClient:
         """
         return self._gzip_upload("/v2/sync/groceries/", [item])
 
-    def upsert_recipe(self, uid: str, recipe: dict) -> dict:
+    def upsert_recipe(self, uid: str, recipe: dict, photo: Photo | None = None) -> dict:
         """Create or update a single recipe.
 
         `recipe` must be the full recipe object (all fields present) — the
         endpoint replaces the stored recipe rather than merging. Soft-delete by
         setting `in_trash` to true; there is no true delete endpoint.
+
+        Pass `photo` to upload an image with the recipe. The recipe's `photo`,
+        `photo_hash` and `photo_large` fields must already describe it (see
+        `photos.attach_photo`), or Paprika ignores the upload.
         """
-        return self._gzip_upload(f"/v2/sync/recipe/{uid}/", recipe)
+        return self._gzip_upload(f"/v2/sync/recipe/{uid}/", recipe, photo=photo)
 
     def create_meal_plans(self, meals: list[dict]) -> dict:
         """Create or update meal plan entries.

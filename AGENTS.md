@@ -1,7 +1,10 @@
 # AGENTS
 
+## Unit Tests (Required)
+`pip install -e '.[dev]' && pytest` runs against a fake Paprika API (`tests/conftest.py`) and needs no credentials. Add or update tests for any tool or client change.
+
 ## End-to-End Validation (Required)
-When making changes that affect Paprika auth, network handling, or the MCP server runtime, run a local end-to-end validation before declaring success.
+When making changes that affect Paprika auth, network handling, or the MCP server runtime, run a local end-to-end validation before declaring success. For write tools, `scripts/smoke_test_writes.py` does this against the live account and cleans up after itself.
 
 ## Documentation Update (Required)
 When tool signatures or behavior change, update the README and tool documentation (including `API_REFERENCE.md`) in the same change.
