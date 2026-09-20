@@ -158,6 +158,25 @@ Only JPEG and PNG are accepted; the bytes are checked, not just the declared typ
 
 `browse_recipes`, `search_recipes` and the two filter tools need every recipe, and Paprika only serves recipes one at a time. They read from `~/Library/Application Support/paprika-mcp/recipes_cache.json`, which is refreshed on every call by comparing the `{uid, hash}` list against what is cached and fetching only the recipes that changed. The first call on a fresh install fetches everything (about half a second per recipe because of the request pacing); after that a call is normally a single list request. Delete the file to force a full refetch.
 
+### Importing photographed recipes (agent skill)
+
+[`skills/paprika-recipe-import/SKILL.md`](./skills/paprika-recipe-import/SKILL.md) is a step-by-step procedure for an AI agent that turns photos of recipe cards, cookbook pages and handwritten notes into finished Paprika recipes. It came out of importing a box of family recipes through this server and covers the things that go wrong when you just say "add these": pages of one recipe getting split into several, handwritten changes being ignored in favour of the printed text, nutrition ending up in Notes, duplicates, and photos that are only vaguely related to the dish.
+
+What the agent does with it:
+
+1. Groups the photos into recipes (several images are often one recipe).
+2. Transcribes faithfully, then applies handwritten family changes on top of the printed text.
+3. Puts nutrition per serving in the `nutritional_info` field, estimating and labelling it when the source has none.
+4. Checks with `search_recipes` before creating anything, and updates an existing recipe with `upsert_recipe(uid=...)` when a later page belongs to it.
+5. Finds a photo of the actual dish and attaches it by URL (`photo_url`, or `set_recipe_image` for fixes), so the image never passes through the chat.
+6. Reports what is still missing instead of inventing it.
+
+To use it:
+
+- **Claude Code / Codex / any client that loads skills:** copy or symlink the `skills/paprika-recipe-import` folder into the client's skills directory (for Claude Code, `~/.claude/skills/`). Then attach the recipe photos and say something like "import these into Paprika".
+- **ChatGPT or another chat client without skills:** paste the body of `SKILL.md` into the project or custom instructions alongside the connector, or paste it at the top of the conversation before the photos.
+- Either way the client needs this MCP server connected. The skill's tool table at the top maps each step to the tool it uses.
+
 ### Config & Logs
 
 - Config: `~/Library/Application Support/paprika-mcp/config.toml`
