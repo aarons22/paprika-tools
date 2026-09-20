@@ -14,9 +14,24 @@ dependencies = [
   "tomli>=2.0.0; python_version < '3.11'",
 ]
 
+[project.optional-dependencies]
+# AI food photography through Replicate (upsert_recipe generate_image,
+# regenerate_recipe_image). Everything else works without it.
+ai = ["replicate>=1.0.0"]
+dev = ["pytest>=8.0"]
+
 [project.scripts]
 paprika-mcp = "paprika_mcp.cli:main"
 
 [build-system]
 requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
+
+# The repo also holds the Go CLI under paprika/, which setuptools' automatic
+# discovery sees as a second top-level package and refuses to build. Name the
+# one Python package explicitly so `pip install -e .` works.
+[tool.setuptools]
+packages = ["paprika_mcp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

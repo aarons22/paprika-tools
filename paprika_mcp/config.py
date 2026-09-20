@@ -12,6 +12,7 @@ except ModuleNotFoundError:  # Python < 3.11
 CONFIG_DIR = Path.home() / "Library" / "Application Support" / "paprika-mcp"
 CONFIG_FILE = CONFIG_DIR / "config.toml"
 TOKEN_CACHE_FILE = CONFIG_DIR / ".paprika_token.json"
+RECIPE_CACHE_FILE = CONFIG_DIR / "recipes_cache.json"
 
 
 @dataclass
@@ -19,6 +20,9 @@ class Settings:
     paprika_email: str
     paprika_password: str
     paprika_port: int = 8000
+    # Optional. Enables the AI image tools when set (env REPLICATE_API_TOKEN
+    # or `[replicate] api_token` in config.toml).
+    replicate_api_token: Optional[str] = None
 
 
 def ensure_config_dir() -> None:
@@ -49,8 +53,12 @@ def get_settings(overrides: Optional[Dict[str, str]] = None) -> Settings:
 
     import os
 
+    replicate = data.get("replicate", {}) if isinstance(data.get("replicate"), dict) else {}
+    replicate_token = replicate.get("api_token") or None
+
     email = os.getenv("PAPRIKA_EMAIL", email)
     password = os.getenv("PAPRIKA_PASSWORD", password)
+    replicate_token = os.getenv("REPLICATE_API_TOKEN", replicate_token) or None
     env_port = os.getenv("PAPRIKA_PORT")
     if env_port:
         port = env_port
@@ -69,9 +77,19 @@ def get_settings(overrides: Optional[Dict[str, str]] = None) -> Settings:
     except Exception as exc:
         raise ValueError(f"Invalid port: {port}") from exc
 
-    return Settings(paprika_email=email, paprika_password=password, paprika_port=port)
+    return Settings(
+        paprika_email=email,
+        paprika_password=password,
+        paprika_port=port,
+        replicate_api_token=replicate_token,
+    )
 
 
 def token_cache_path() -> Path:
     ensure_config_dir()
     return TOKEN_CACHE_FILE
+
+
+def recipe_cache_path() -> Path:
+    ensure_config_dir()
+    return RECIPE_CACHE_FILE
