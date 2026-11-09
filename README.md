@@ -48,6 +48,9 @@ paprika recipes listRecipes              # all recipes as {uid, hash} pairs
 paprika recipes getRecipe <uid>          # full recipe details
 paprika recipes upsertRecipe <uid>       # create or update a recipe (gzip multipart)
 
+paprika cookbooks listCookbooks           # list Paprika 4 cookbooks
+paprika cookbooks createCookbook <name>   # create a cookbook (optional --order-flag)
+
 paprika categories listCategories        # all recipe categories
 
 paprika grocerylists listGroceryLists    # all grocery lists
@@ -66,6 +69,10 @@ paprika pantry listPantryItems           # pantry inventory
 
 paprika status getSyncStatus             # change counters for all resource types
 ```
+
+Full recipe responses include `cookbook_uid`. When updating a recipe through
+`upsertRecipe`, include that field in the full recipe object to retain its
+cookbook assignment.
 
 ### Output & global flags
 
@@ -127,6 +134,8 @@ $HOME/.local/bin/paprika-mcp --help
 | `get_sync_status` | Get change counters for all resource types |
 | `list_recipes` | List all recipes as lightweight `{uid, hash}` pairs |
 | `get_recipe(uid)` | Get full recipe details by UID |
+| `list_cookbooks` | List cookbooks with UIDs and default status |
+| `create_cookbook(name, order_flag?)` | Create a non-default cookbook |
 | `list_categories` | List all recipe categories |
 | `list_grocery_lists` | List all grocery lists |
 | `list_grocery_items(list_uid, include_checked?)` | List grocery items for a specific list |
@@ -147,7 +156,7 @@ $HOME/.local/bin/paprika-mcp --help
 
 ### Notes
 
-- Write tools are limited to grocery items and reusable saved menus
+- Write tools support grocery items, reusable saved menus, and cookbooks
 - The Paprika API is unofficial and undocumented; see [`API_REFERENCE.md`](./API_REFERENCE.md) for details
 - Tokens are cached on disk and refreshed automatically on 401
 
@@ -155,12 +164,16 @@ $HOME/.local/bin/paprika-mcp --help
 
 ## OpenAPI Spec
 
-`openapi.yaml` is the authoritative machine-readable definition of the Paprika API. It covers authentication, recipes, categories, grocery lists and items, meal plans, reusable saved menus, pantry, and sync status.
+`openapi.yaml` is the authoritative machine-readable definition of the Paprika API. It covers authentication, recipes, cookbooks, categories, grocery lists and items, meal plans, reusable saved menus, pantry, and sync status. Cookbook sync uses Paprika's v3 endpoint; the other documented sync endpoints use v2.
 
 Use it with any OpenAPI-compatible tooling — code generators, HTTP clients, documentation renderers, or to regenerate the CLI:
 
 ```bash
 go install github.com/theaiteam-dev/commandspec@latest
 commandspec validate --schema ./openapi.yaml
-commandspec init --schema ./openapi.yaml --name paprika --output-dir ./paprika
+commandspec update --schema ./openapi.yaml --name paprika --output ./paprika
 ```
+
+CommandSpec currently generates cookbook commands against the v2 base URL;
+`paprika/cmd/cookbooks.go` contains the v3-aware commands. Follow the
+post-generation fixes in [`AGENTS.md`](./AGENTS.md) after updating the CLI.

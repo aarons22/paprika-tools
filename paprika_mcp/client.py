@@ -113,6 +113,28 @@ class PaprikaClient:
         """Return full details for a single recipe by UID."""
         return self._request("GET", f"/v2/sync/recipe/{uid}/")["result"]
 
+    def list_cookbooks(self) -> list[dict]:
+        """Return cookbooks, including their UIDs and default status."""
+        return self._request("GET", "/v3/sync/cookbooks/")["result"]
+
+    def create_cookbook(self, name: str, order_flag: int = 0) -> dict:
+        """Create a cookbook and return its generated UID and sync result."""
+        if not name.strip():
+            raise ValueError("name must not be empty")
+        cookbook = {
+            "uid": str(uuid.uuid4()).upper(),
+            "name": name.strip(),
+            "order_flag": order_flag,
+            "is_default": False,
+            "shared_uid": None,
+            "owner_uid": None,
+            "shared_name": None,
+        }
+        response = self._post_gzip_array("/v3/sync/cookbooks/", [cookbook])
+        if response.get("result") is not True:
+            raise RuntimeError(f"Paprika did not accept cookbook creation: {response!r}")
+        return {"result": response.get("result"), "cookbook": cookbook}
+
     def list_categories(self) -> list:
         """Return all recipe categories."""
         return self._request("GET", "/v2/sync/categories/")["result"]

@@ -16,6 +16,7 @@ For high-level implementation patterns and sync logic, refer to `./CLAUDE.md`.
 - **Client UUID Generation**: Must generate UUID4 (uppercase) for new items
 - **Two-Step Recipe Fetch**: List endpoint returns only `{uid, hash}` pairs; must fetch each recipe individually
 - **Hash-Based Change Detection**: Compare recipe hashes to detect changes without downloading full data
+- **Paprika 4 Cookbooks**: Recipes include `cookbook_uid`; cookbook sync uses `/v3/sync/cookbooks/`
 
 ### Skylight Key Findings
 - **Individual Deletion Broken**: Standard REST DELETE /items/{id} non-functional
@@ -34,6 +35,7 @@ to the underlying API. Meal-plan writes are intentionally not exposed.
 **Read helpers:**
 - `get_meals_for_date(date)` - Return meal plan entries for a specific `YYYY-MM-DD` date with `meal_type_name` added.
 - `list_menus()` - Return all reusable saved menus.
+- `list_cookbooks()` - Return cookbook UIDs, names, and default status.
 - `list_menu_items(menu_uid?)` - Return saved-menu items, optionally filtered by menu UID.
 
 **Writes (limited):**
@@ -42,10 +44,11 @@ to the underlying API. Meal-plan writes are intentionally not exposed.
   - `ingredient` defaults to `name.lower()` when omitted.
   - `aisle` is always sent as an empty string to allow Paprika auto-assignment.
 - `create_menu(name, days, notes?, order_flag?)`
+- `create_cookbook(name, order_flag?)`
 - `add_menu_item(menu_uid, name, day, recipe_uid?, order_flag?, type_uid?, scale?, is_ingredient?)`
 
 **Core read tools:**
-- `get_sync_status`, `list_recipes`, `get_recipe`, `list_categories`, `list_grocery_lists`, `list_grocery_items`, `list_meal_plans`, `list_menus`, `list_menu_items`
+- `get_sync_status`, `list_recipes`, `get_recipe`, `list_cookbooks`, `list_categories`, `list_grocery_lists`, `list_grocery_items`, `list_meal_plans`, `list_menus`, `list_menu_items`
 
 **CLI update helper:**
 - `paprika-mcp update` pulls the latest git changes, reinstalls the package, and restarts the LaunchAgent if installed.
@@ -456,6 +459,45 @@ data: <gzip-compressed JSON array>
 
 ---
 
+### Cookbooks (Paprika 4)
+
+Cookbooks are separate from recipe categories. The recipe detail response has a
+nullable `cookbook_uid` linking to a cookbook's `uid`. Recipes shown in the
+default **My Cookbook** were observed with `cookbook_uid: null`, so clients
+should not assume every recipe has an explicit cookbook UID.
+
+#### List Cookbooks
+
+```http
+GET /v3/sync/cookbooks/
+Authorization: Bearer <token>
+```
+
+The response has a `result` array. A live default cookbook contained `uid`,
+`name`, `order_flag`, `is_default`, `shared_uid`, `owner_uid`, `shared_name`, and
+`created`. The three sharing fields were null for the default cookbook.
+
+#### Create a Cookbook
+
+```http
+POST /v3/sync/cookbooks/
+Authorization: Bearer <token>
+Content-Type: multipart/form-data
+
+data: <gzip-compressed JSON array>
+```
+
+The `create_cookbook` MCP tool and `paprika cookbooks createCookbook <name>`
+command generate an uppercase UUID4 and send a non-default cookbook object:
+
+```json
+[{"uid":"CLIENT-GENERATED-UPPERCASE-UUID","name":"Weeknight Favorites","order_flag":0,"is_default":false,"shared_uid":null,"owner_uid":null,"shared_name":null}]
+```
+
+An empty gzip-compressed JSON array was accepted by the live endpoint with
+`{"result": true}`. Creating a non-empty cookbook was not tested against the
+live account, so the exact object payload remains provisional.
+
 ### Recipes
 
 The recipe API uses a two-step sync pattern: a lightweight list endpoint returns `{uid, hash}` pairs for change detection, and individual recipe details must be fetched one at a time.
@@ -516,6 +558,7 @@ Authorization: Bearer <token>
     "total_time": "40 min",
     "rating": 5,
     "categories": ["Breakfast", "Baking"],
+    "cookbook_uid": null,
     "source": "New York Times",
     "source_url": "https://cooking.nytimes.com/recipes/...",
     "image_url": "",
@@ -554,6 +597,7 @@ Authorization: Bearer <token>
 | `total_time` | `string` | `""` | Total time |
 | `rating` | `int` | `0` | Star rating (0=unrated, 1-5) |
 | `categories` | `list[string]` | `[]` | Category names |
+| `cookbook_uid` | `string/null` | `null` | UID of the containing cookbook; observed null for recipes in the default cookbook |
 | `source` | `string` | `""` | Attribution / source name |
 | `source_url` | `string` | `""` | Original recipe URL |
 | `image_url` | `string` | `""` | External image URL |
@@ -591,6 +635,7 @@ data: <gzip-compressed JSON recipe object>
 2. Send as `multipart/form-data` with field name `data`
 3. Client must generate UUID4 (uppercase) for new recipes
 4. Must include ALL fields — empty strings for unused text fields, `false` for booleans, `0` for rating, `[]` for categories
+   Preserve `cookbook_uid` when updating a Paprika 4 recipe so its cookbook assignment is retained.
 5. Update the `hash` field whenever recipe content changes (any 64-char hex string works)
 6. Do **NOT** use the bulk endpoint (`POST /v2/sync/recipes/`) for creating recipes — it returns 500 errors. Use the individual `/sync/recipe/{uid}/` endpoint instead
 
@@ -632,6 +677,7 @@ Authorization: Bearer <token>
 {
   "result": {
     "recipes": 42,
+    "cookbooks": 1,
     "categories": 5,
     "meals": 12,
     "groceries": 8,

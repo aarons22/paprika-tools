@@ -44,12 +44,33 @@ def get_recipe(uid: str) -> dict:
     """Get full details for a specific recipe by its UID.
 
     Returns the complete recipe object including name, ingredients, directions,
-    notes, nutrition, timing, rating, categories, source, and metadata.
+    notes, nutrition, timing, rating, categories, cookbook_uid, source, and metadata.
 
     Args:
         uid: The recipe's unique identifier (uppercase UUID4 format).
     """
     return _client().get_recipe(uid)
+
+
+@mcp.tool()
+def list_cookbooks() -> list[dict]:
+    """List cookbooks with their UIDs, names, order, and default status.
+
+    Use a cookbook UID to identify the cookbook referenced by a recipe's
+    cookbook_uid field. Recipes in the default cookbook may have a null UID.
+    """
+    return _client().list_cookbooks()
+
+
+@mcp.tool()
+def create_cookbook(name: str, order_flag: int = 0) -> dict:
+    """Create a non-default cookbook.
+
+    Args:
+        name: Cookbook display name; must not be blank.
+        order_flag: Display ordering hint.
+    """
+    return _client().create_cookbook(name=name, order_flag=order_flag)
 
 
 @mcp.tool()

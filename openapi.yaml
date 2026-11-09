@@ -1,7 +1,7 @@
 openapi: "3.0.3"
 info:
   title: Paprika Recipe Manager API
-  version: "2.1.0"
+  version: "2.2.0"
   description: >
     Unofficial API for the Paprika Recipe Manager application.
     Documented from real API traffic (API_REFERENCE.md) and supplemented
@@ -23,6 +23,9 @@ info:
     path is normalised to `/recipes/{uid}/` (plural) for a consistent CLI
     experience; the default base URL already includes `/v2/sync` so the effective
     URL is identical.
+
+    **Cookbooks note:** Cookbooks use `/v3/sync/cookbooks/`, while the other
+    documented sync endpoints use `/v2/sync/`.
 
 servers:
   - url: https://www.paprikaapp.com/api/v2/sync
@@ -87,6 +90,9 @@ components:
             recipes:
               type: integer
               example: 42
+            cookbooks:
+              type: integer
+              description: Cookbook change counter.
             categories:
               type: integer
               example: 5
@@ -218,6 +224,13 @@ components:
           description: List of category names (not UIDs).
           default: []
           example: ["Breakfast", "Baking"]
+        cookbook_uid:
+          type: string
+          nullable: true
+          description: >
+            UID of the cookbook containing the recipe. Observed as null for
+            recipes displayed in the default My Cookbook.
+          default: null
         source:
           type: string
           description: Attribution or source name.
@@ -309,6 +322,60 @@ components:
         result:
           type: boolean
           example: true
+
+    # --- Cookbooks (v3 sync API) ---
+    Cookbook:
+      type: object
+      required: [uid, name]
+      properties:
+        uid:
+          type: string
+          description: Cookbook UID. Generate an uppercase UUID4 for new cookbooks.
+        name:
+          type: string
+          description: Cookbook display name.
+        order_flag:
+          type: integer
+          description: Display ordering hint.
+          default: 0
+        is_default:
+          type: boolean
+          description: Whether this is the default cookbook.
+          default: false
+        shared_uid:
+          type: string
+          nullable: true
+          description: Shared cookbook identifier, when applicable.
+        owner_uid:
+          type: string
+          nullable: true
+          description: Shared cookbook owner identifier, when applicable.
+        shared_name:
+          type: string
+          nullable: true
+          description: Shared cookbook display name, when applicable.
+        created:
+          type: string
+          description: Creation timestamp returned by the API.
+
+    CookbookListResult:
+      type: object
+      properties:
+        result:
+          type: array
+          items:
+            $ref: '#/components/schemas/Cookbook'
+
+    CookbookUploadBody:
+      type: object
+      description: >
+        Multipart form upload. The data field contains a gzip-compressed JSON
+        array of cookbook objects.
+      required: [data]
+      properties:
+        data:
+          type: string
+          format: binary
 
     # --- Categories ---
     Category:
@@ -837,6 +904,43 @@ paths:
               schema:
                 $ref: '#/components/schemas/BoolResult'
 
+  # --- Cookbooks (v3 sync API) ---
+  /cookbooks/:
+    servers:
+      - url: https://www.paprikaapp.com/api/v3/sync
+    get:
+      operationId: listCookbooks
+      summary: List cookbooks
+      description: Returns cookbook UIDs, names, order, and default status.
+      tags: [cookbooks]
+      responses:
+        "200":
+          description: Cookbooks.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CookbookListResult'
+    post:
+      operationId: createCookbooks
+      summary: Create cookbooks
+      description: >
+        Sends a gzip-compressed JSON array of cookbook objects as multipart
+        field data. Generate a new uppercase UUID4 for each new cookbook.
+      tags: [cookbooks]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/CookbookUploadBody'
+      responses:
+        "200":
+          description: Cookbooks accepted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BoolResult'
+
   # --- Categories ---
   /categories/:
     get:
@@ -1060,6 +1164,8 @@ tags:
     description: Sync status and change detection
   - name: recipes
     description: Recipe management (two-step fetch pattern)
+  - name: cookbooks
+    description: Paprika 4 cookbooks
   - name: categories
     description: Recipe category management
   - name: groceries
