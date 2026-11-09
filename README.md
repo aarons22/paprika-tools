@@ -136,7 +136,7 @@ $HOME/.local/bin/paprika-mcp --help
 | `get_recipe(uid)` | Get full recipe details by UID |
 | `list_cookbooks` | List cookbooks with UIDs and default status |
 | `create_cookbook(name, order_flag?)` | Create a non-default cookbook |
-| `list_categories` | List all recipe categories |
+| `list_categories(cookbook_uid?)` | List categories across all cookbooks or within one cookbook |
 | `list_grocery_lists` | List all grocery lists |
 | `list_grocery_items(list_uid, include_checked?)` | List grocery items for a specific list |
 | `list_meal_plans(start_date?, end_date?)` | List meal plan entries, optionally filtered by date |

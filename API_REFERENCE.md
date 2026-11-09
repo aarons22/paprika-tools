@@ -48,7 +48,7 @@ to the underlying API. Meal-plan writes are intentionally not exposed.
 - `add_menu_item(menu_uid, name, day, recipe_uid?, order_flag?, type_uid?, scale?, is_ingredient?)`
 
 **Core read tools:**
-- `get_sync_status`, `list_recipes`, `get_recipe`, `list_cookbooks`, `list_categories`, `list_grocery_lists`, `list_grocery_items`, `list_meal_plans`, `list_menus`, `list_menu_items`
+- `get_sync_status`, `list_recipes`, `get_recipe`, `list_cookbooks`, `list_categories(cookbook_uid?)`, `list_grocery_lists`, `list_grocery_items`, `list_meal_plans`, `list_menus`, `list_menu_items`
 
 **CLI update helper:**
 - `paprika-mcp update` pulls the latest git changes, reinstalls the package, and restarts the LaunchAgent if installed.
@@ -465,6 +465,10 @@ Cookbooks are separate from recipe categories. The recipe detail response has a
 nullable `cookbook_uid` linking to a cookbook's `uid`. Recipes shown in the
 default **My Cookbook** were observed with `cookbook_uid: null`, so clients
 should not assume every recipe has an explicit cookbook UID.
+Each cookbook has its own recipes and category hierarchy. The same category
+name may exist separately in more than one cookbook. When moving a recipe,
+Paprika can copy missing categories into the destination cookbook or move the
+recipe without those categories.
 
 #### List Cookbooks
 
@@ -718,12 +722,14 @@ Authorization: Bearer <token>
   "result": [
     {
       "uid": "CAT-UID-1",
+      "cookbook_uid": null,
       "name": "Breakfast",
       "order_flag": 0,
       "parent_uid": null
     },
     {
       "uid": "CAT-UID-2",
+      "cookbook_uid": null,
       "name": "Baking",
       "order_flag": 1,
       "parent_uid": null
@@ -732,7 +738,12 @@ Authorization: Bearer <token>
 }
 ```
 
-**Note:** Recipe `categories` field contains category names (strings), not UIDs.
+**Note:** Recipe `categories` contains category names (strings), not UIDs.
+Categories are scoped to their cookbook. Live default-cookbook categories had
+`cookbook_uid: null`; categories in another cookbook use that cookbook's UID.
+The MCP `list_categories(cookbook_uid?)` tool returns all categories when the
+argument is omitted. Supplying a cookbook UID filters to that cookbook, including
+the default cookbook even though its category rows have null `cookbook_uid`.
 
 ---
 

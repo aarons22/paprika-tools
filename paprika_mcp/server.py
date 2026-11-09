@@ -74,13 +74,32 @@ def create_cookbook(name: str, order_flag: int = 0) -> dict:
 
 
 @mcp.tool()
-def list_categories() -> list[dict]:
-    """List all recipe categories.
+def list_categories(cookbook_uid: str | None = None) -> list[dict]:
+    """List recipe categories, optionally within one cookbook.
 
-    Returns category uid, name, order_flag, and parent_uid (for nested categories).
-    Recipe objects reference categories by name, not UID.
+    Returns category uid, name, order_flag, parent_uid, and cookbook_uid.
+    Recipe objects reference category names within their cookbook, not category UIDs.
+
+    Args:
+        cookbook_uid: Optional cookbook UID. When omitted, returns categories
+            across all cookbooks. The default cookbook's UID is accepted even
+            though its categories have null cookbook_uid in the sync response.
     """
-    return _client().list_categories()
+    client = _client()
+    categories = client.list_categories()
+    if cookbook_uid is None:
+        return categories
+    requested_uid = cookbook_uid.lower()
+    is_default = any(
+        book.get("is_default") and str(book.get("uid", "")).lower() == requested_uid
+        for book in client.list_cookbooks()
+    )
+    if is_default:
+        return [category for category in categories if category.get("cookbook_uid") is None]
+    return [
+        category for category in categories
+        if str(category.get("cookbook_uid", "")).lower() == requested_uid
+    ]
 
 
 @mcp.tool()

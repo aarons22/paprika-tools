@@ -221,7 +221,7 @@ components:
           type: array
           items:
             type: string
-          description: List of category names (not UIDs).
+          description: List of category names (not UIDs) within this recipe's cookbook.
           default: []
           example: ["Breakfast", "Baking"]
         cookbook_uid:
@@ -385,6 +385,12 @@ components:
           type: string
           description: Category unique identifier.
           example: "CAT-UID-1"
+        cookbook_uid:
+          type: string
+          nullable: true
+          description: >
+            UID of the containing cookbook. Observed as null for categories
+            in the default cookbook.
         name:
           type: string
           example: "Breakfast"
@@ -948,8 +954,9 @@ paths:
       operationId: listCategories
       summary: List all recipe categories
       description: >
-        Returns all recipe categories. The `categories` field on a Recipe
-        contains category names (strings), not these UIDs.
+        Returns categories across all cookbooks, with `cookbook_uid` identifying
+        their cookbook. The `categories` field on a Recipe contains category
+        names (strings) within its cookbook, not these UIDs.
       tags: [categories]
       responses:
         "200":
