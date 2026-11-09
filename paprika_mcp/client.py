@@ -2,6 +2,7 @@ import base64
 import gzip
 import json
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -122,13 +123,14 @@ class PaprikaClient:
         if not name.strip():
             raise ValueError("name must not be empty")
         cookbook = {
-            "uid": str(uuid.uuid4()).upper(),
+            "uid": str(uuid.uuid4()),
             "name": name.strip(),
             "order_flag": order_flag,
             "is_default": False,
             "shared_uid": None,
             "owner_uid": None,
             "shared_name": None,
+            "created": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
         }
         response = self._post_gzip_array("/v3/sync/cookbooks/", [cookbook])
         if response.get("result") is not True:

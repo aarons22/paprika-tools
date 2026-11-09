@@ -13,7 +13,7 @@ For high-level implementation patterns and sync logic, refer to `./CLAUDE.md`.
 - **HTTP Basic Auth + Form Data**: Unique authentication pattern
 - **Gzip Response Handling**: Some responses compressed, some not
 - **No True Deletion**: Only soft delete via `purchased=True` (groceries) or `in_trash=True` (recipes)
-- **Client UUID Generation**: Must generate UUID4 (uppercase) for new items
+- **Client UUID Generation**: Generate UUID4 identifiers for new items; cookbook UIDs are lowercase in the verified Paprika 4 payload
 - **Two-Step Recipe Fetch**: List endpoint returns only `{uid, hash}` pairs; must fetch each recipe individually
 - **Hash-Based Change Detection**: Compare recipe hashes to detect changes without downloading full data
 - **Paprika 4 Cookbooks**: Recipes include `cookbook_uid`; cookbook sync uses `/v3/sync/cookbooks/`
@@ -488,15 +488,17 @@ data: <gzip-compressed JSON array>
 ```
 
 The `create_cookbook` MCP tool and `paprika cookbooks createCookbook <name>`
-command generate an uppercase UUID4 and send a non-default cookbook object:
+command generate a lowercase UUID4 and send a non-default cookbook object
+with a UTC creation timestamp:
 
 ```json
-[{"uid":"CLIENT-GENERATED-UPPERCASE-UUID","name":"Weeknight Favorites","order_flag":0,"is_default":false,"shared_uid":null,"owner_uid":null,"shared_name":null}]
+[{"uid":"client-generated-lowercase-uuid","name":"Weeknight Favorites","order_flag":0,"is_default":false,"shared_uid":null,"owner_uid":null,"shared_name":null,"created":"2026-11-09 18:30:00"}]
 ```
 
-An empty gzip-compressed JSON array was accepted by the live endpoint with
-`{"result": true}`. Creating a non-empty cookbook was not tested against the
-live account, so the exact object payload remains provisional.
+Verified live on 2026-11-09: a non-empty payload with these fields returned
+`{"result": true}` and the cookbook appeared in a subsequent GET. A recipe
+created with that cookbook's UID in `cookbook_uid` also read back with the
+same association.
 
 ### Recipes
 

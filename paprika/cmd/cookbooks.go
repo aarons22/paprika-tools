@@ -9,6 +9,7 @@ import (
 	"mime/multipart"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/aarons22/paprika-tools/paprika/internal/client"
 	"github.com/aarons22/paprika-tools/paprika/internal/output"
@@ -52,7 +53,7 @@ func newCookbookUID() (string, error) {
 	}
 	data[6] = (data[6] & 0x0f) | 0x40
 	data[8] = (data[8] & 0x3f) | 0x80
-	return strings.ToUpper(fmt.Sprintf("%x-%x-%x-%x-%x", data[:4], data[4:6], data[6:8], data[8:10], data[10:])), nil
+	return fmt.Sprintf("%x-%x-%x-%x-%x", data[:4], data[4:6], data[6:8], data[8:10], data[10:]), nil
 }
 
 var cookbooksListCmd = &cobra.Command{
@@ -84,6 +85,7 @@ var cookbooksCreateCmd = &cobra.Command{
 		payload, err := json.Marshal([]map[string]any{{
 			"uid": uid, "name": name, "order_flag": cookbookOrderFlag,
 			"is_default": false, "shared_uid": nil, "owner_uid": nil, "shared_name": nil,
+			"created": time.Now().UTC().Format("2006-01-02 15:04:05"),
 		}})
 		if err != nil {
 			return err

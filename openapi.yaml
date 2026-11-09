@@ -326,11 +326,11 @@ components:
     # --- Cookbooks (v3 sync API) ---
     Cookbook:
       type: object
-      required: [uid, name]
+      required: [uid, name, created]
       properties:
         uid:
           type: string
-          description: Cookbook UID. Generate an uppercase UUID4 for new cookbooks.
+          description: Cookbook UID. Generate a lowercase UUID4 for new cookbooks.
         name:
           type: string
           description: Cookbook display name.
@@ -356,7 +356,7 @@ components:
           description: Shared cookbook display name, when applicable.
         created:
           type: string
-          description: Creation timestamp returned by the API.
+          description: Creation timestamp in UTC (`YYYY-MM-DD HH:MM:SS`); include when creating.
 
     CookbookListResult:
       type: object
@@ -925,7 +925,8 @@ paths:
       summary: Create cookbooks
       description: >
         Sends a gzip-compressed JSON array of cookbook objects as multipart
-        field data. Generate a new uppercase UUID4 for each new cookbook.
+        field data. Generate a new lowercase UUID4 and include `created` for
+        each new cookbook.
       tags: [cookbooks]
       requestBody:
         required: true
