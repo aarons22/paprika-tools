@@ -141,6 +141,43 @@ class PaprikaClient:
         """Return all recipe categories."""
         return self._request("GET", "/v2/sync/categories/")["result"]
 
+    def list_pantry_locations(self) -> list[dict]:
+        """Return Paprika 4 pantry locations."""
+        return self._request("GET", "/v3/sync/pantrylocations/")["result"]
+
+    def list_pantry_items(self) -> list[dict]:
+        """Return pantry items, including location and stock metadata."""
+        return self._request("GET", "/v3/sync/pantry/")["result"]
+
+    def list_saved_searches(self) -> list[dict]:
+        """Return Paprika 4 saved advanced searches."""
+        return self._request("GET", "/v3/sync/recipesearches/")["result"]
+
+    def save_saved_search(
+        self,
+        name: str,
+        rules: dict,
+        sort_order: int = 0,
+        order_flag: int = 0,
+        uid: str | None = None,
+    ) -> dict:
+        """Create or update a saved advanced search."""
+        if not name.strip():
+            raise ValueError("name must not be empty")
+        if not isinstance(rules, dict) or rules.get("match") not in ("all", "any") or not isinstance(rules.get("nodes"), list):
+            raise ValueError("rules must contain match ('all' or 'any') and nodes (list)")
+        search = {
+            "uid": uid or str(uuid.uuid4()).upper(),
+            "name": name.strip(),
+            "order_flag": order_flag,
+            "sort_order": sort_order,
+            "rules": json.dumps(rules),
+        }
+        response = self._post_gzip_array("/v3/sync/recipesearches/", [search])
+        if response.get("result") is not True:
+            raise RuntimeError(f"Paprika did not accept saved search: {response!r}")
+        return {"result": True, "saved_search": search}
+
     def list_grocery_lists(self) -> list:
         """Return all grocery lists."""
         return self._request("GET", "/v2/sync/grocerylists/")["result"]

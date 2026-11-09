@@ -1,7 +1,8 @@
 from fastmcp import FastMCP
 
 from .client import PaprikaClient
-from .config import get_settings, token_cache_path
+from .config import get_settings, recipe_index_path, token_cache_path
+from .recipe_index import sync_recipe_index
 
 mcp = FastMCP("Paprika Recipe Manager")
 
@@ -37,6 +38,54 @@ def list_recipes() -> list[dict]:
     The hash field can be used to detect changes without re-fetching unchanged recipes.
     """
     return _client().list_recipes()
+
+
+@mcp.tool()
+def list_cookbook_recipes(
+    cookbook_uid: str,
+    category: str | None = None,
+    name_query: str | None = None,
+    include_trash: bool = False,
+    limit: int = 100,
+    offset: int = 0,
+) -> dict:
+    """Browse recipe summaries within one cookbook.
+
+    The first call builds a local index by fetching all recipe details. Later
+    calls fetch only recipes whose sync hashes changed. Results are sorted by
+    name and paginated.
+
+    Args:
+        cookbook_uid: Cookbook UID from list_cookbooks, including the default.
+        category: Optional category name within that cookbook.
+        name_query: Optional case-insensitive name substring.
+        include_trash: Include deleted recipes when true.
+        limit: Maximum summaries to return, from 1 to 500.
+        offset: Number of matching summaries to skip.
+    """
+    if not 1 <= limit <= 500:
+        raise ValueError("limit must be between 1 and 500")
+    if offset < 0:
+        raise ValueError("offset must be non-negative")
+    client = _client()
+    books = client.list_cookbooks()
+    book = next((b for b in books if str(b.get("uid", "")).lower() == cookbook_uid.lower()), None)
+    if book is None:
+        raise ValueError("cookbook_uid does not match a cookbook")
+    indexed, refreshed = sync_recipe_index(client, recipe_index_path())
+    target_uid = None if book.get("is_default") else cookbook_uid.lower()
+    recipes = [r for r in indexed if (None if r.get("cookbook_uid") is None
+               else str(r["cookbook_uid"]).lower()) == target_uid]
+    if not include_trash:
+        recipes = [r for r in recipes if not r.get("in_trash")]
+    if category is not None:
+        recipes = [r for r in recipes if category.casefold() in
+                   {str(name).casefold() for name in (r.get("categories") or [])}]
+    if name_query is not None:
+        recipes = [r for r in recipes if name_query.casefold() in str(r.get("name") or "").casefold()]
+    recipes.sort(key=lambda r: (str(r.get("name") or "").casefold(), str(r.get("uid") or "")))
+    return {"total": len(recipes), "offset": offset, "limit": limit,
+            "refreshed": refreshed, "recipes": recipes[offset:offset + limit]}
 
 
 @mcp.tool()
@@ -100,6 +149,58 @@ def list_categories(cookbook_uid: str | None = None) -> list[dict]:
         category for category in categories
         if str(category.get("cookbook_uid", "")).lower() == requested_uid
     ]
+
+
+@mcp.tool()
+def list_pantry_locations() -> list[dict]:
+    """List pantry locations with UIDs, display order, and default status."""
+    return _client().list_pantry_locations()
+
+
+@mcp.tool()
+def list_pantry_items(location_uid: str | None = None, include_out_of_stock: bool = True) -> list[dict]:
+    """List pantry items, optionally filtering by location and stock status.
+
+    The default location's UID is accepted even though its items have a null
+    location_uid in the sync response.
+    """
+    client = _client()
+    items = client.list_pantry_items()
+    if location_uid is not None:
+        locations = client.list_pantry_locations()
+        location = next((loc for loc in locations
+                         if str(loc.get("uid", "")).lower() == location_uid.lower()), None)
+        if location is None:
+            raise ValueError("location_uid does not match a pantry location")
+        target_uid = None if location.get("is_default") else location_uid.lower()
+        items = [item for item in items if (None if item.get("location_uid") is None
+                 else str(item["location_uid"]).lower()) == target_uid]
+    if not include_out_of_stock:
+        items = [item for item in items if item.get("in_stock")]
+    return items
+
+
+@mcp.tool()
+def list_saved_searches() -> list[dict]:
+    """List saved advanced recipe searches from Paprika 4."""
+    return _client().list_saved_searches()
+
+
+@mcp.tool()
+def save_saved_search(
+    name: str,
+    rules: dict,
+    sort_order: int = 0,
+    order_flag: int = 0,
+    uid: str | None = None,
+) -> dict:
+    """Create or update a Paprika 4 saved advanced search.
+
+    Use list_saved_searches to inspect an existing rule tree. Rules must be an
+    object with `match` (`all` or `any`) and a `nodes` list. Pass an existing
+    UID to update that search; omit it to create a new one.
+    """
+    return _client().save_saved_search(name, rules, sort_order, order_flag, uid)
 
 
 @mcp.tool()

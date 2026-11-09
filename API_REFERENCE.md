@@ -36,6 +36,9 @@ to the underlying API. Meal-plan writes are intentionally not exposed.
 - `get_meals_for_date(date)` - Return meal plan entries for a specific `YYYY-MM-DD` date with `meal_type_name` added.
 - `list_menus()` - Return all reusable saved menus.
 - `list_cookbooks()` - Return cookbook UIDs, names, and default status.
+- `list_cookbook_recipes(cookbook_uid, category?, name_query?, include_trash?, limit?, offset?)` - Browse a hash-aware local summary index; first call fetches every recipe detail.
+- `list_pantry_locations()` and `list_pantry_items(location_uid?, include_out_of_stock?)` - Browse pantry locations and items.
+- `list_saved_searches()` - Return saved advanced searches as raw records.
 - `list_menu_items(menu_uid?)` - Return saved-menu items, optionally filtered by menu UID.
 
 **Writes (limited):**
@@ -45,10 +48,11 @@ to the underlying API. Meal-plan writes are intentionally not exposed.
   - `aisle` is always sent as an empty string to allow Paprika auto-assignment.
 - `create_menu(name, days, notes?, order_flag?)`
 - `create_cookbook(name, order_flag?)`
+- `save_saved_search(name, rules, sort_order?, order_flag?, uid?)`
 - `add_menu_item(menu_uid, name, day, recipe_uid?, order_flag?, type_uid?, scale?, is_ingredient?)`
 
 **Core read tools:**
-- `get_sync_status`, `list_recipes`, `get_recipe`, `list_cookbooks`, `list_categories(cookbook_uid?)`, `list_grocery_lists`, `list_grocery_items`, `list_meal_plans`, `list_menus`, `list_menu_items`
+- `get_sync_status`, `list_recipes`, `list_cookbook_recipes`, `get_recipe`, `list_cookbooks`, `list_categories(cookbook_uid?)`, `list_pantry_locations`, `list_pantry_items`, `list_saved_searches`, `list_grocery_lists`, `list_grocery_items`, `list_meal_plans`, `list_menus`, `list_menu_items`
 
 **CLI update helper:**
 - `paprika-mcp update` pulls the latest git changes, reinstalls the package, and restarts the LaunchAgent if installed.
@@ -597,10 +601,16 @@ Authorization: Bearer <token>
 | `notes` | `string` | `""` | Additional notes |
 | `nutritional_info` | `string` | `""` | Nutritional data |
 | `servings` | `string` | `""` | Serving quantity (free text) |
+| `servings_min`, `servings_max` | `number/null` | `null` | Paprika 4 numeric serving bounds for search and sorting |
 | `difficulty` | `string` | `""` | Recipe complexity level |
 | `prep_time` | `string` | `""` | Preparation duration |
+| `prep_minutes` | `number/null` | `null` | Numeric preparation minutes |
 | `cook_time` | `string` | `""` | Cooking duration |
+| `cook_minutes` | `number/null` | `null` | Numeric cooking minutes |
 | `total_time` | `string` | `""` | Total time |
+| `total_minutes` | `number/null` | `null` | Numeric total minutes |
+| `nutrition` | `unknown/null` | `null` | Structured Nutrition Facts; non-null shape not yet verified |
+| `metadata_version` | `int/null` | `null` | Recipe metadata version; sampled recipes returned null |
 | `rating` | `int` | `0` | Star rating (0=unrated, 1-5) |
 | `categories` | `list[string]` | `[]` | Category names |
 | `cookbook_uid` | `string/null` | `null` | UID of the containing cookbook; observed null for recipes in the default cookbook |
@@ -618,6 +628,10 @@ Authorization: Bearer <token>
 | `in_trash` | `bool` | `false` | Soft deletion flag |
 | `is_pinned` | `bool` | `false` | Quick access marker |
 | `scale` | `string/null` | `null` | Serving size adjustment factor |
+
+The new numeric and nutrition fields were present in 100 sampled live recipe
+responses but all were null, so their non-null types remain to be verified.
+`get_recipe` already returns these raw fields without transformation.
 
 #### Create/Update Recipe
 **Request:**
@@ -667,6 +681,19 @@ data: <gzip-compressed JSON with in_trash=true>
 
 This two-step approach minimizes bandwidth — most syncs only need the lightweight list, and full recipe data is only fetched when changes are detected.
 
+#### Cookbook-Aware Browsing
+
+The live `/v3/sync/recipes/` endpoint still returns only `{uid, hash}` pairs.
+Adding `cookbook_uid` as a query parameter did not filter the result. The MCP
+`list_cookbook_recipes` tool therefore keeps a local index at
+`~/Library/Application Support/paprika-mcp/recipe_index.json`. On first use it
+fetches every recipe detail to learn its cookbook, then refreshes only changed
+hashes on later calls. It stores summary fields, not ingredients or directions.
+The index file is written with mode 0600. The tool accepts a cookbook UID,
+optional category and name filters, and `limit`/`offset` pagination. The first
+build can take a while; HTTP 429 responses are retried, and successful results
+are saved if a build must be retried.
+
 ---
 
 ### Sync Status
@@ -694,6 +721,8 @@ Authorization: Bearer <token>
     "menuitems": 0,
     "menus": 0,
     "pantry": 10,
+    "pantrylocations": 1,
+    "recipesearches": 0,
     "photos": 25,
     "bookmarks": 2
   }
@@ -706,6 +735,48 @@ Authorization: Bearer <token>
 - Compare against previously stored values to detect which types need re-syncing
 
 ---
+
+### Pantry Locations and Items (Paprika 4)
+
+```http
+GET /v3/sync/pantrylocations/
+GET /v3/sync/pantry/
+Authorization: Bearer <token>
+```
+
+Live location records have `uid`, `name`, `order_flag`, and `is_default`.
+Live pantry items have `uid`, `ingredient`, `quantity`, `aisle`, `aisle_uid`,
+`location_uid`, `notes`, `purchase_date`, `expiration_date`, `has_expiration`,
+and `in_stock`. Items in the default location were observed with
+`location_uid: null`. The MCP location filter accepts the default location's
+UID and maps it to those null values. The pantry item endpoint also works
+under v2; pantry locations require v3.
+
+The endpoints advertise POST, but non-empty pantry-location and pantry-item
+writes were not tested; this tooling exposes read operations only.
+
+### Saved Advanced Searches (Paprika 4)
+
+```http
+GET /v3/sync/recipesearches/
+Authorization: Bearer <token>
+```
+
+The live endpoint returned objects with `uid`, `name`, `order_flag`,
+`sort_order`, and `rules`. `rules` is a JSON **string** containing a tree with
+`match` (`all` or `any`) and `nodes`. A name rule has this shape:
+
+```json
+{"match":"all","nodes":[{"type":"rule","rule":{"fields":["name"],"op":"contains","value":{"type":"text","text":"Test"}}}]}
+```
+
+To create or update, POST a gzip-compressed JSON **array** of saved-search
+objects as multipart field `data` to `/v3/sync/recipesearches/`. A live create
+returned `{"result": true}` and appeared in a subsequent GET. Reposting the
+same UID also succeeded and read back unchanged. MCP takes a `rules` object
+and serializes it; the CLI takes `--rules-file rules.json`. Pass `uid` (MCP) or
+`--uid` (CLI) to update an existing search. Only the observed name and cookbook
+rule forms are documented; copy other operators from app-created examples.
 
 ### Categories
 

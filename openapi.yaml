@@ -1,7 +1,7 @@
 openapi: "3.0.3"
 info:
   title: Paprika Recipe Manager API
-  version: "2.2.0"
+  version: "2.3.0"
   description: >
     Unofficial API for the Paprika Recipe Manager application.
     Documented from real API traffic (API_REFERENCE.md) and supplemented
@@ -24,12 +24,12 @@ info:
     experience; the default base URL already includes `/v2/sync` so the effective
     URL is identical.
 
-    **Cookbooks note:** Cookbooks use `/v3/sync/cookbooks/`, while the other
-    documented sync endpoints use `/v2/sync/`.
+    **Paprika 4 note:** Cookbooks, pantry locations, and saved searches use
+    `/v3/sync/` endpoints. Most other documented sync endpoints use `/v2/sync/`.
 
 servers:
   - url: https://www.paprikaapp.com/api/v2/sync
-    description: Paprika sync API (all endpoints except authentication)
+    description: Default Paprika sync API; selected Paprika 4 paths override this with v3
 
 security:
   - bearerAuth: []
@@ -93,6 +93,12 @@ components:
             cookbooks:
               type: integer
               description: Cookbook change counter.
+            pantrylocations:
+              type: integer
+              description: Pantry location change counter.
+            recipesearches:
+              type: integer
+              description: Saved advanced search change counter.
             categories:
               type: integer
               example: 5
@@ -192,6 +198,14 @@ components:
           description: Serving quantity (free text).
           default: ""
           example: "12 muffins"
+        servings_min:
+          type: number
+          nullable: true
+          description: Numeric lower serving bound used by Paprika 4 search and sorting.
+        servings_max:
+          type: number
+          nullable: true
+          description: Numeric upper serving bound used by Paprika 4 search and sorting.
         difficulty:
           type: string
           description: Recipe complexity level (free text).
@@ -201,16 +215,37 @@ components:
           description: Preparation duration (free text).
           default: ""
           example: "15 min"
+        prep_minutes:
+          type: number
+          nullable: true
+          description: Numeric preparation time in minutes for search and sorting.
         cook_time:
           type: string
           description: Cooking duration (free text).
           default: ""
           example: "25 min"
+        cook_minutes:
+          type: number
+          nullable: true
+          description: Numeric cooking time in minutes for search and sorting.
         total_time:
           type: string
           description: Total time (free text).
           default: ""
           example: "40 min"
+        total_minutes:
+          type: number
+          nullable: true
+          description: Numeric total time in minutes for search and sorting.
+        nutrition:
+          nullable: true
+          description: >
+            Paprika 4 structured Nutrition Facts. Sampled recipes returned null;
+            the non-null object shape has not yet been verified.
+        metadata_version:
+          type: integer
+          nullable: true
+          description: Paprika recipe metadata version; sampled recipes returned null.
         rating:
           type: integer
           description: Star rating. 0 = unrated, 1-5 = rated.
@@ -728,35 +763,104 @@ components:
     # --- Pantry ---
     PantryItem:
       type: object
-      description: Pantry inventory item (endpoint confirmed from database schema analysis).
+      description: Pantry inventory item observed in the v3 sync API.
       properties:
         uid:
           type: string
-          description: Uppercase UUID4 identifier.
-          example: "PANTRY-UID-1"
-        name:
-          type: string
-          example: "olive oil"
+          description: Item identifier.
         ingredient:
           type: string
-          description: Lowercase canonical ingredient name.
-          example: "olive oil"
+          description: Ingredient name.
         quantity:
           type: string
+          nullable: true
           description: Quantity on hand (free text).
-          default: ""
-        purchased:
-          type: boolean
-          description: Whether the item has been purchased/acquired.
-          default: false
         aisle:
           type: string
-          description: Aisle assignment.
-          default: ""
+          nullable: true
+          description: Aisle name.
+        aisle_uid:
+          type: string
+          nullable: true
+          description: Aisle UID.
+        location_uid:
+          type: string
+          nullable: true
+          description: Pantry location UID; null for the default location.
+        notes:
+          type: string
+          nullable: true
+          description: Item notes.
+        purchase_date:
+          type: string
+          nullable: true
+          description: Purchase timestamp.
+        expiration_date:
+          type: string
+          nullable: true
+          description: Expiration timestamp.
+        has_expiration:
+          type: boolean
+          description: Whether an expiration date is set.
+        in_stock:
+          type: boolean
+          description: Whether the item is currently in stock.
+
+    PantryLocation:
+      type: object
+      properties:
+        uid:
+          type: string
+        name:
+          type: string
         order_flag:
           type: integer
-          description: Display ordering hint.
-          default: 0
+        is_default:
+          type: boolean
+
+    PantryLocationListResult:
+      type: object
+      properties:
+        result:
+          type: array
+          items:
+            $ref: '#/components/schemas/PantryLocation'
+
+    SavedSearch:
+      type: object
+      required: [uid, name, rules, sort_order, order_flag]
+      properties:
+        uid:
+          type: string
+          description: Saved-search UID; generate uppercase UUID4 for new searches.
+        name:
+          type: string
+        rules:
+          type: string
+          description: JSON-encoded rule tree with match and nodes fields.
+        sort_order:
+          type: integer
+          description: Search result sort order.
+        order_flag:
+          type: integer
+          description: Saved-search display order.
+
+    SavedSearchListResult:
+      type: object
+      properties:
+        result:
+          type: array
+          items:
+            $ref: '#/components/schemas/SavedSearch'
+
+    SavedSearchUploadBody:
+      type: object
+      description: Gzip-compressed JSON array of SavedSearch objects in multipart field data.
+      required: [data]
+      properties:
+        data:
+          type: string
+          format: binary
 
     PantryListResult:
       type: object
@@ -1154,8 +1258,9 @@ paths:
       operationId: listPantryItems
       summary: List pantry inventory items
       description: >
-        Returns all pantry inventory items. Endpoint confirmed from database
-        schema analysis (github.com/johnwbyrd/kappari).
+        Returns all pantry inventory items, including their location UID,
+        notes, dates, and stock status. Both v2 and v3 sync endpoints returned
+        this shape in live read-only checks.
       tags: [pantry]
       responses:
         "200":
@@ -1164,6 +1269,60 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PantryListResult'
+
+  /pantrylocations/:
+    servers:
+      - url: https://www.paprikaapp.com/api/v3/sync
+    get:
+      operationId: listPantryLocations
+      summary: List pantry locations
+      description: Returns location UIDs, names, order, and default status.
+      tags: [pantry]
+      responses:
+        "200":
+          description: Pantry locations.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PantryLocationListResult'
+
+  /recipesearches/:
+    servers:
+      - url: https://www.paprikaapp.com/api/v3/sync
+    get:
+      operationId: listSavedSearches
+      summary: List saved advanced recipe searches
+      description: >
+        Returns saved advanced searches, including JSON-encoded rule trees.
+      tags: [recipes]
+      responses:
+        "200":
+          description: Saved searches.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SavedSearchListResult'
+    post:
+      operationId: saveSavedSearches
+      summary: Create or update saved searches
+      description: >
+        Send a gzip-compressed JSON array of saved-search objects in multipart
+        field data. Generate an uppercase UUID4 for new searches; reuse the
+        existing UID to update one.
+      tags: [recipes]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/SavedSearchUploadBody'
+      responses:
+        "200":
+          description: Searches accepted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BoolResult'
 
 tags:
   - name: account

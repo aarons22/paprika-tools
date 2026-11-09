@@ -20,7 +20,7 @@ import (
 var cookbooksCmd = &cobra.Command{Use: "cookbooks", Short: "Paprika 4 cookbooks"}
 var cookbookOrderFlag int
 
-func cookbookClient(cmd *cobra.Command) (*client.Client, error) {
+func v3SyncClient(cmd *cobra.Command) (*client.Client, error) {
 	baseURL, _ := cmd.Root().PersistentFlags().GetString("base-url")
 	baseURL = strings.TrimRight(baseURL, "/")
 	switch {
@@ -28,12 +28,12 @@ func cookbookClient(cmd *cobra.Command) (*client.Client, error) {
 		baseURL = strings.TrimSuffix(baseURL, "/v2/sync") + "/v3/sync"
 	case strings.HasSuffix(baseURL, "/v3/sync"):
 	default:
-		return nil, fmt.Errorf("cookbooks require a base URL ending in /v2/sync or /v3/sync")
+		return nil, fmt.Errorf("v3 sync commands require a base URL ending in /v2/sync or /v3/sync")
 	}
 	return client.NewClient(baseURL, os.Getenv("PAPRIKA_TOKEN")), nil
 }
 
-func printCookbookResponse(cmd *cobra.Command, response []byte) error {
+func printV3Response(cmd *cobra.Command, response []byte) error {
 	jsonMode, _ := cmd.Root().PersistentFlags().GetBool("json")
 	if jsonMode {
 		fmt.Println(string(response))
@@ -59,7 +59,7 @@ func newCookbookUID() (string, error) {
 var cookbooksListCmd = &cobra.Command{
 	Use: "listCookbooks", Short: "List cookbooks", Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
-		c, err := cookbookClient(cmd)
+		c, err := v3SyncClient(cmd)
 		if err != nil {
 			return err
 		}
@@ -67,7 +67,7 @@ var cookbooksListCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		return printCookbookResponse(cmd, response)
+		return printV3Response(cmd, response)
 	},
 }
 
@@ -110,7 +110,7 @@ var cookbooksCreateCmd = &cobra.Command{
 		if err := multipartWriter.Close(); err != nil {
 			return err
 		}
-		c, err := cookbookClient(cmd)
+		c, err := v3SyncClient(cmd)
 		if err != nil {
 			return err
 		}
@@ -136,7 +136,7 @@ var cookbooksCreateCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		return printCookbookResponse(cmd, outputBody)
+		return printV3Response(cmd, outputBody)
 	},
 }
 

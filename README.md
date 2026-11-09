@@ -66,6 +66,9 @@ paprika menuitems listMenuItems            # items across all saved menus
 paprika menuitems createMenuItems          # add or update menu items (gzip multipart)
 
 paprika pantry listPantryItems           # pantry inventory
+paprika pantrylocations listPantryLocations # Paprika 4 pantry locations
+paprika recipesearches listSavedSearches  # saved advanced searches
+paprika recipesearches saveSavedSearch <name> --rules-file rules.json
 
 paprika status getSyncStatus             # change counters for all resource types
 ```
@@ -133,10 +136,15 @@ $HOME/.local/bin/paprika-mcp --help
 |------|-------------|
 | `get_sync_status` | Get change counters for all resource types |
 | `list_recipes` | List all recipes as lightweight `{uid, hash}` pairs |
+| `list_cookbook_recipes(cookbook_uid, category?, name_query?, ...)` | Browse indexed recipe summaries in a cookbook |
 | `get_recipe(uid)` | Get full recipe details by UID |
 | `list_cookbooks` | List cookbooks with UIDs and default status |
 | `create_cookbook(name, order_flag?)` | Create a non-default cookbook |
 | `list_categories(cookbook_uid?)` | List categories across all cookbooks or within one cookbook |
+| `list_pantry_locations` | List pantry locations |
+| `list_pantry_items(location_uid?, include_out_of_stock?)` | List pantry items, optionally by location |
+| `list_saved_searches` | List saved advanced searches |
+| `save_saved_search(name, rules, sort_order?, order_flag?, uid?)` | Create or update a saved advanced search |
 | `list_grocery_lists` | List all grocery lists |
 | `list_grocery_items(list_uid, include_checked?)` | List grocery items for a specific list |
 | `list_meal_plans(start_date?, end_date?)` | List meal plan entries, optionally filtered by date |
@@ -151,20 +159,23 @@ $HOME/.local/bin/paprika-mcp --help
 
 - Config: `~/Library/Application Support/paprika-mcp/config.toml`
 - Token cache: `~/Library/Application Support/paprika-mcp/.paprika_token.json`
+- Recipe index: `~/Library/Application Support/paprika-mcp/recipe_index.json`
 - Stdout log: `~/Library/Logs/paprika-mcp.out.log`
 - Stderr log: `~/Library/Logs/paprika-mcp.err.log`
 
 ### Notes
 
-- Write tools support grocery items, reusable saved menus, and cookbooks
+- Write tools support grocery items, reusable saved menus, cookbooks, and saved searches
 - The Paprika API is unofficial and undocumented; see [`API_REFERENCE.md`](./API_REFERENCE.md) for details
 - Tokens are cached on disk and refreshed automatically on 401
+- `list_cookbook_recipes` builds a local summary index on first use because Paprika lists only recipe UID/hash pairs. The first call fetches every recipe detail and may take a while; later calls fetch only changed hashes. It retries HTTP 429 responses, saves partial progress if the build is interrupted, and paginates results.
+- Saved-search rules are passed as a JSON object in MCP and as a JSON file in the CLI. The CLI uses `--uid` to update an existing search. See [`API_REFERENCE.md`](./API_REFERENCE.md) for a rule-tree example.
 
 ---
 
 ## OpenAPI Spec
 
-`openapi.yaml` is the authoritative machine-readable definition of the Paprika API. It covers authentication, recipes, cookbooks, categories, grocery lists and items, meal plans, reusable saved menus, pantry, and sync status. Cookbook sync uses Paprika's v3 endpoint; the other documented sync endpoints use v2.
+`openapi.yaml` is the authoritative machine-readable definition of the Paprika API. It covers authentication, recipes, cookbooks, categories, grocery lists and items, meal plans, reusable saved menus, pantry and pantry locations, saved searches, and sync status. Cookbooks, pantry locations, and saved searches use Paprika's v3 sync endpoints.
 
 Use it with any OpenAPI-compatible tooling — code generators, HTTP clients, documentation renderers, or to regenerate the CLI:
 
@@ -174,6 +185,6 @@ commandspec validate --schema ./openapi.yaml
 commandspec update --schema ./openapi.yaml --name paprika --output ./paprika
 ```
 
-CommandSpec currently generates cookbook commands against the v2 base URL;
-`paprika/cmd/cookbooks.go` contains the v3-aware commands. Follow the
+CommandSpec currently generates Paprika 4 commands against the v2 base URL;
+`paprika/cmd/cookbooks.go` and `paprika/cmd/v3_read.go` contain the v3-aware commands. Follow the
 post-generation fixes in [`AGENTS.md`](./AGENTS.md) after updating the CLI.
