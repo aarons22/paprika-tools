@@ -5,7 +5,7 @@ import unittest
 from paprika_mcp import tasks
 from paprika_mcp.client import PaprikaAuthError
 from paprika_mcp.index_store import MemoryIndexStore
-from paprika_mcp.recipe_cache import RecipeCache, cache_key
+from paprika_mcp.recipe_cache import RecipeCache
 from paprika_mcp.tasks import NotFoundError, parse_ingredient_line
 
 COOKBOOKS = [
@@ -175,6 +175,32 @@ class RecipeCacheTests(unittest.TestCase):
         restarted.refresh(client, "acct", "acct")
         self.assertEqual(len(store.saves), saves + 1)
 
+    def test_hosted_search_reads_workflow_updates_without_writing(self):
+        store = SpyStore()
+        client = FakeClient([recipe("A", "Apple Pie"), recipe("B", "Banana Bread")])
+        cache = make_cache(store=store, reload_store_on_refresh=True)
+        self.assertEqual(cache.refresh(client, "acct", "acct").pending, 2)
+        store.save("acct", {"B": {"uid": "B", "name": "Banana Bread", "hash": "h1"}})
+        saves = len(store.saves)
+        result = cache.refresh(client, "acct", "acct")
+        self.assertEqual(([r["name"] for r in result.recipes], result.pending), (["Banana Bread"], 1))
+        self.assertEqual(len(store.saves), saves)
+
+    def test_hosted_search_uses_workflow_progress_without_listing_stubs(self):
+        class WorkflowStore(SpyStore):
+            def load_progress(self, account):
+                return 1
+
+        class NoStubClient(FakeClient):
+            def list_recipes(self, **kwargs):
+                raise AssertionError("Hosted search should not list recipe stubs")
+
+        store = WorkflowStore()
+        store.save("acct", {"B": {"uid": "B", "name": "Banana Bread", "hash": "h1"}})
+        cache = make_cache(store=store, reload_store_on_refresh=True)
+        result = cache.refresh(NoStubClient([]), "acct", "acct")
+        self.assertEqual(([r["name"] for r in result.recipes], result.pending), (["Banana Bread"], 1))
+
     def test_first_recipe_survives_restart_while_worker_is_running(self):
         store = SpyStore()
         fetching_second = threading.Event()
@@ -255,11 +281,6 @@ class RecipeCacheTests(unittest.TestCase):
         self.assertEqual([r["uid"] for r in cache.refresh(client, "k").recipes], ["A"])
         with self.assertRaises(RuntimeError):  # nothing to fall back on
             make_cache().refresh(client, "other")
-
-    def test_cache_key_hides_token(self):
-        key = cache_key("secret-token")
-        self.assertNotIn("secret", key)
-        self.assertEqual(len(key), 64)
 
 
 class FindRecipesTests(unittest.TestCase):

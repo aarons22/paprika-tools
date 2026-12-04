@@ -11,10 +11,10 @@ as its own tiny authorization server:
 4. On every MCP request the access token is unsealed to recover that user's
    Paprika token.
 
-Nothing is stored server-side: every OAuth artifact (client_id, login transaction,
-authorization code, access and refresh tokens) is a Fernet blob sealed with a single
-server key, ``PAPRIKA_MCP_SECRET``. That suits FastMCP Cloud, where instances
-restart and in-memory state is lost.
+OAuth artifacts (client_id, login transaction, authorization code, access and
+refresh tokens) are Fernet blobs sealed with ``PAPRIKA_MCP_SECRET``. When the
+durable index Worker is enabled, it separately keeps an encrypted Paprika token
+in Cloudflare R2 for daily sync checks, for up to 90 days after connection.
 
 Sign-in attempts are rate limited (per client IP, per email, and globally) so
 ``/login`` can't be used to test stolen Paprika passwords in bulk.
@@ -34,7 +34,7 @@ import json
 import time
 import zlib
 from collections import deque
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 import anyio
 import httpx
@@ -70,7 +70,6 @@ REFRESH_TOKEN_TTL_SECONDS = 365 * 24 * 60 * 60
 
 PAPRIKA_TOKEN_CLAIM = "paprika_token"
 # HMAC of the Paprika email under the server secret; keys the stored recipe index.
-# Absent from tokens issued before it was added, until the user reconnects.
 ACCOUNT_CLAIM = "paprika_account"
 
 # Sign-in attempt limits (sliding windows). Kept in memory, so they reset when an
@@ -180,7 +179,10 @@ class TokenSealer:
 class PaprikaOAuthProvider(OAuthProvider):
     """OAuth provider whose "identity provider" is a Paprika email/password login."""
 
-    def __init__(self, *, base_url: AnyHttpUrl | str, secret: str, stores_recipe_index: bool = False) -> None:
+    def __init__(
+        self, *, base_url: AnyHttpUrl | str, secret: str, stores_recipe_index: bool = False,
+        start_index: Callable[[str, str], Awaitable[None]] | None = None,
+    ) -> None:
         """``stores_recipe_index``: the server persists an encrypted recipe index, so
         the sign-in page discloses it and requires the user's consent."""
         super().__init__(
@@ -191,6 +193,7 @@ class PaprikaOAuthProvider(OAuthProvider):
         self._secret = secret
         self._login_limiter = LoginRateLimiter()
         self._stores_index = stores_recipe_index
+        self._start_index = start_index
 
     # --- Client registration (client_id *is* the sealed client metadata) ---
 
@@ -244,7 +247,7 @@ class PaprikaOAuthProvider(OAuthProvider):
             txn = request.query_params.get("txn", "")
             if self._sealer.unseal("txn", txn) is None:
                 return _error_page("This sign-in link is invalid or has expired. Start again from Claude.")
-            return _login_page(txn, stores_index=self._stores_index)
+            return _login_page(txn, stores_index=self._stores_index, durable_index=self._start_index is not None)
 
         form = await request.form()
         txn = str(form.get("txn", ""))
@@ -254,7 +257,7 @@ class PaprikaOAuthProvider(OAuthProvider):
         if opened is None:
             return _error_page("This sign-in link is invalid or has expired. Start again from Claude.")
         params, _ = opened
-        page = {"stores_index": self._stores_index}
+        page = {"stores_index": self._stores_index, "durable_index": self._start_index is not None}
         if not email or not password:
             return _login_page(txn, email=email, error="Enter your Paprika email and password.", **page)
         if self._stores_index and form.get("consent") != "yes":
@@ -305,7 +308,7 @@ class PaprikaOAuthProvider(OAuthProvider):
         if opened is None:
             return None
         data, exp = opened
-        if data["client_id"] != client.client_id:
+        if data["client_id"] != client.client_id or not data.get("account"):
             return None
         return AuthorizationCode(
             code=authorization_code,
@@ -325,11 +328,16 @@ class PaprikaOAuthProvider(OAuthProvider):
         if opened is None:
             raise TokenError("invalid_grant", "Authorization code is invalid or expired.")
         data, _ = opened
+        if self._start_index is not None:
+            try:
+                await self._start_index(data["account"], data["paprika_token"])
+            except Exception as exc:
+                raise TokenError("server_error", "Could not start recipe indexing; reconnect and try again.") from exc
         return self._issue_tokens(
             client_id=data["client_id"],
             scopes=authorization_code.scopes,
             paprika_token=data["paprika_token"],
-            account=data.get("account"),
+            account=data["account"],
             resource=data.get("resource"),
         )
 
@@ -342,7 +350,7 @@ class PaprikaOAuthProvider(OAuthProvider):
         if opened is None:
             return None
         data, exp = opened
-        if data["client_id"] != client.client_id:
+        if data["client_id"] != client.client_id or not data.get("account"):
             return None
         return RefreshToken(
             token=refresh_token,
@@ -368,7 +376,7 @@ class PaprikaOAuthProvider(OAuthProvider):
             client_id=data["client_id"],
             scopes=scopes or data["scopes"],
             paprika_token=data["paprika_token"],
-            account=data.get("account"),
+            account=data["account"],
             resource=data.get("resource"),
         )
 
@@ -379,13 +387,15 @@ class PaprikaOAuthProvider(OAuthProvider):
         if opened is None:
             return None
         data, exp = opened
+        if not data.get("account"):
+            return None
         return AccessToken(
             token=token,
             client_id=data["client_id"],
             scopes=data["scopes"],
             expires_at=exp,
             resource=data.get("resource"),
-            claims={PAPRIKA_TOKEN_CLAIM: data["paprika_token"], ACCOUNT_CLAIM: data.get("account")},
+            claims={PAPRIKA_TOKEN_CLAIM: data["paprika_token"], ACCOUNT_CLAIM: data["account"]},
         )
 
     async def revoke_token(self, token: AccessToken | RefreshToken) -> None:
@@ -398,7 +408,7 @@ class PaprikaOAuthProvider(OAuthProvider):
         client_id: str,
         scopes: list[str],
         paprika_token: str,
-        account: str | None,
+        account: str,
         resource: str | None,
     ) -> OAuthToken:
         payload = {
@@ -456,13 +466,25 @@ _STORAGE_NOTICE = f"""
   ingredient text) in Cloudflare storage run by this server's operator, not by Paprika.</p>
   <p>It's encrypted with a key tied to your account and this server's secret key, so the stored data
   can't be read on its own. The server's operator holds that key and could decrypt it.</p>
-  <p>It's deleted after {_INDEX_DAYS} days without use, or right away if you ask Claude to delete your
+  <p>It's deleted {_INDEX_DAYS} days after its last successful sync, or right away if you ask Claude to delete your
   stored data.</p>"""
+
+_DURABLE_NOTICE = """
+  <p>An encrypted copy of your Paprika token is kept in Cloudflare storage. A daily job uses it
+  to check for recipe changes and update the index. It stops working 90 days after connection
+  and is removed by the next daily cleanup.
+  The server operator can decrypt it. Deleting your stored data stops the job and removes
+  the token and index. Disconnecting the connector alone does not delete stored data.</p>"""
 
 _STORAGE_CONSENT = """
   <label class="consent"><input type="checkbox" name="consent" value="yes" required>
   <span>I understand this connector is unofficial, and I agree to an encrypted index of my recipes
   being stored on this server's storage, not Paprika's.</span></label>"""
+
+_DURABLE_CONSENT = """
+  <label class="consent"><input type="checkbox" name="consent" value="yes" required>
+  <span>I agree to an encrypted recipe index and a copy of my Paprika token being stored in
+  Cloudflare for daily recipe sync, stopping after 90 days and removed by the next daily cleanup.</span></label>"""
 
 
 def _login_page(
@@ -472,6 +494,7 @@ def _login_page(
     error: str | None = None,
     status_code: int | None = None,
     stores_index: bool = False,
+    durable_index: bool = False,
 ) -> HTMLResponse:
     error_html = f'<p class="error">{html.escape(error)}</p>' if error else ""
     body = f"""
@@ -479,7 +502,7 @@ def _login_page(
 <div class="notice">
   <p><strong>Unofficial.</strong> This connector isn't made, endorsed or supported by Paprika. It uses
   Paprika's undocumented API, which may change or break at any time.</p>
-  <p>Your password is sent to Paprika once to get an access token, then discarded. It isn't stored.</p>{_STORAGE_NOTICE if stores_index else ""}
+  <p>Your password is sent to Paprika once to get an access token, then discarded. It isn't stored.</p>{_STORAGE_NOTICE if stores_index else ""}{_DURABLE_NOTICE if durable_index else ""}
 </div>
 {error_html}
 <form method="post" action="{LOGIN_PATH}">
@@ -487,7 +510,7 @@ def _login_page(
   <label for="email">Paprika email</label>
   <input id="email" name="email" type="email" autocomplete="username" required value="{html.escape(email)}">
   <label for="password">Password</label>
-  <input id="password" name="password" type="password" autocomplete="current-password" required>{_STORAGE_CONSENT if stores_index else ""}
+  <input id="password" name="password" type="password" autocomplete="current-password" required>{_DURABLE_CONSENT if durable_index else (_STORAGE_CONSENT if stores_index else "")}
   <button type="submit">Connect</button>
 </form>"""
     if status_code is None:

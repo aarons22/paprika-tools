@@ -21,7 +21,6 @@ call. So:
 
 from __future__ import annotations
 
-import hashlib
 import logging
 import threading
 import time
@@ -78,10 +77,6 @@ class RefreshResult:
     pending: int  # recipes known to exist but not indexed yet
 
 
-def cache_key(paprika_token: str) -> str:
-    return hashlib.sha256(paprika_token.encode()).hexdigest()
-
-
 def _summarize(recipe: dict, stub_hash: str | None) -> dict:
     summary = {key: recipe.get(key) for key in CACHED_FIELDS}
     summary["hash"] = stub_hash
@@ -104,6 +99,7 @@ class RecipeCache:
         sleep: Callable[[float], None] = time.sleep,
         fetch: Fetch = _default_fetch,
         background: bool = True,
+        reload_store_on_refresh: bool = False,
     ) -> None:
         self._store = store
         self._users: OrderedDict[str, _UserIndex] = OrderedDict()
@@ -118,6 +114,11 @@ class RecipeCache:
         self._sleep = sleep
         self._fetch = fetch
         self._background = background
+        self._reload_store_on_refresh = reload_store_on_refresh
+
+    @property
+    def external_index(self) -> bool:
+        return self._reload_store_on_refresh
 
     # --- Users ---
 
@@ -151,12 +152,22 @@ class RecipeCache:
         """
         index = self._user(key, account)
         with index.refresh_lock:
-            if not index.loaded:
+            if not index.loaded or self._reload_store_on_refresh:
                 index.loaded = True
                 stored = self._load(index)
-                if stored:
+                if stored is not None:
                     with index.lock:
                         index.recipes = stored
+                        if self._reload_store_on_refresh and index.stub_hashes:
+                            index.queue = deque(
+                                uid for uid, stub_hash in index.stub_hashes.items()
+                                if index.recipes.get(uid, {}).get("hash") != stub_hash
+                            )
+
+            if self._reload_store_on_refresh and account and hasattr(self._store, "load_progress"):
+                pending = self._store.load_progress(account)
+                with index.lock:
+                    return RefreshResult(list(index.recipes.values()), pending)
 
             now = self._clock()
             with index.lock:
@@ -190,14 +201,16 @@ class RecipeCache:
                     )
                     nothing_to_fetch = not index.queue and index.in_flight is None
                 index.stubs_checked_at = now
-                if removed and nothing_to_fetch:
+                if removed and nothing_to_fetch and not self._reload_store_on_refresh:
                     self._save(index)
             self._ensure_worker(index)
             with index.lock:
                 pending = len(index.queue) + (1 if index.in_flight else 0)
                 idle_with_data = index.worker is None and bool(index.recipes)
                 result = RefreshResult(list(index.recipes.values()), pending)
-            if idle_with_data and (index.saved_at is None or now - index.saved_at >= TOUCH_EVERY_SECONDS):
+            if not self._reload_store_on_refresh and idle_with_data and (
+                index.saved_at is None or now - index.saved_at >= TOUCH_EVERY_SECONDS
+            ):
                 self._save(index)  # bumps the storage expiry; the worker's saves do the same
             return result
 

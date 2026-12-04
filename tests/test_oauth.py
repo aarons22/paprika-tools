@@ -163,10 +163,17 @@ class RemoteOAuthFlowTests(unittest.TestCase):
             }
             bad = client.post("/token", data={**token_req, "code_verifier": "wrong" * 10})
             self.assertEqual(bad.json()["error"], "invalid_grant")
-            tok = client.post("/token", data={**token_req, "code_verifier": verifier})
+            started = []
+
+            async def start_index(account, token):
+                started.append((account, token))
+
+            with patch.object(self.remote.auth, "_start_index", start_index):
+                tok = client.post("/token", data={**token_req, "code_verifier": verifier})
             self.assertEqual(tok.status_code, 200, tok.text)
             tokens = tok.json()
             self.assertNotIn("PAPRIKA-TOKEN", json.dumps(tokens))
+            self.assertEqual(started, [(account_id(SECRET, "a@b.c"), "PAPRIKA-TOKEN")])
 
             # Refresh works too.
             refreshed = client.post(
@@ -309,6 +316,16 @@ class StorageConsentTests(unittest.TestCase):
         )
         access = asyncio.run(self.provider.load_access_token(tokens.access_token))
         self.assertEqual(access.claims[ACCOUNT_CLAIM], "ACCT")
+
+    def test_tokens_without_account_are_rejected(self):
+        import asyncio
+
+        payload = {"client_id": "c", "scopes": [], "paprika_token": "TOK", "resource": None}
+        access = self.provider._sealer.seal("access", payload, ttl=60)
+        self.assertIsNone(asyncio.run(self.provider.load_access_token(access)))
+        refresh = self.provider._sealer.seal("refresh", payload, ttl=60)
+        client = type("Client", (), {"client_id": "c"})()
+        self.assertIsNone(asyncio.run(self.provider.load_refresh_token(client, refresh)))
 
     def test_no_storage_means_no_consent_box(self):
         plain = PaprikaOAuthProvider(base_url=BASE_URL, secret=SECRET)
