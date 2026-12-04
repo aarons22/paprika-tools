@@ -1,3 +1,4 @@
+import threading
 import time
 import unittest
 
@@ -158,7 +159,7 @@ class RecipeCacheTests(unittest.TestCase):
         cache = make_cache(store=store, checkpoint_every=2)
         cache.refresh(client, "acct", "acct")
         cache.run_until_idle("acct")
-        self.assertEqual(store.saves, [2, 4, 5])  # two checkpoints, then the final save
+        self.assertEqual(store.saves, [1, 2, 3, 4, 5])  # early progress is durable
 
         client.fetches.clear()
         clock = FakeClock()
@@ -173,6 +174,40 @@ class RecipeCacheTests(unittest.TestCase):
         clock.now = 25 * 3600
         restarted.refresh(client, "acct", "acct")
         self.assertEqual(len(store.saves), saves + 1)
+
+    def test_first_recipe_survives_restart_while_worker_is_running(self):
+        store = SpyStore()
+        fetching_second = threading.Event()
+        release_second = threading.Event()
+        client = FakeClient([recipe("A", "A"), recipe("B", "B")])
+
+        def pause_on_second(client, uid, timeout):
+            if uid == "B":
+                fetching_second.set()
+                release_second.wait()
+            return client.get_recipe(uid)
+
+        cache = RecipeCache(store=store, fetch=pause_on_second, fetch_interval=0,
+                            checkpoint_every=100)
+        cache.refresh(client, "acct", "acct")
+        worker = cache._users["acct"].worker
+        try:
+            self.assertTrue(fetching_second.wait(2))
+            self.assertEqual(store.saves, [1])
+            restarted = make_cache(store=store)
+            result = restarted.refresh(client, "acct", "acct")
+            self.assertEqual((len(result.recipes), result.pending), (1, 1))
+        finally:
+            release_second.set()
+            worker.join(2)
+
+    def test_checkpoints_are_batched_after_early_progress(self):
+        store = SpyStore()
+        client = FakeClient([recipe(str(i), f"R{i}") for i in range(36)])
+        cache = make_cache(store=store)
+        cache.refresh(client, "acct", "acct")
+        cache.run_until_idle("acct")
+        self.assertEqual(store.saves, [*range(1, 11), 35, 36])
 
     def test_without_account_nothing_is_stored(self):
         store = SpyStore()
