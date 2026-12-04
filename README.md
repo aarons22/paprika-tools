@@ -162,13 +162,17 @@ $HOME/.local/bin/paprika-mcp --help
 | Tool | What it does |
 |------|--------------|
 | `get_week_plan(start_date?, days?)` | Meal plan day by day, empty days included |
+| `find_recipes(query?, ingredients?, category?, cookbook?, favorites_only?, limit?)` | Search by name words, ingredients, category, cookbook or favorites |
 | `get_recipe(uid)` | Readable recipe: ingredients and directions as lists, plus servings, times, source |
 | `list_grocery_items(list_name?, include_checked?)` | What's on a list, grouped by aisle |
 | `add_grocery_items(items, list_name?)` | Add several items at once; skips ones already on the list |
+| `add_recipe_to_grocery_list(uid, list_name?, exclude?, skip_pantry_items?)` | Add a recipe's ingredients, linked to the recipe; flags or skips what's in your pantry |
 | `check_off_grocery_items(names, list_name?, checked?)` | Check items off by name, or put them back |
 | `get_sync_status()` | Connection check (change counters, not item counts) |
 
 **No Paprika credentials are stored on the server.** On connect, claude.ai opens a sign-in page that the server itself serves. You enter your Paprika email and password, the server exchanges them for a Paprika token and discards the password, and the token travels sealed (encrypted) inside the OAuth access token claude.ai holds. Nothing is persisted server-side. Every OAuth artifact is sealed with one server key, so rotating `PAPRIKA_MCP_SECRET` revokes all connections.
+
+Paprika's API lists recipes only as `{uid, hash}` pairs, so `find_recipes` builds a search index by fetching each recipe once. On the hosted server that index lives **only in memory**, one per signed-in user, and is never written to disk. A large library indexes over the first few searches, and a search says when results are still incomplete. After that, only changed recipes are fetched.
 
 Sign-in attempts are rate limited (per IP, per email, and overall), so the login page can't be used to test stolen Paprika passwords in bulk.
 
