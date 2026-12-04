@@ -294,5 +294,65 @@ def check_off_grocery_items(
     return tasks.check_off_grocery_items(_client(), names, list_name=list_name, checked=checked)
 
 
+class PantryItemInput(BaseModel):
+    name: str = Field(description="Ingredient name, e.g. 'black beans'.")
+    quantity: str = Field(default="", description="Optional amount on hand, e.g. '3 cans'.")
+    note: str = Field(default="", description="Optional note.")
+    expiration_date: str | None = Field(default=None, description="Optional expiration date, YYYY-MM-DD.")
+
+
+@mcp.tool(annotations=READ_ONLY)
+def list_pantry_items(location_name: str | None = None, include_out_of_stock: bool = False) -> dict:
+    """Show what's in the pantry, grouped by location (e.g. Pantry, Freezer).
+
+    Args:
+        location_name: Pantry location name (case-insensitive, partial names work).
+            Omit for every location. An unknown name returns the location names.
+        include_out_of_stock: Also show items marked out of stock (default false).
+    """
+    return tasks.list_pantry_items(
+        _client(), location_name=location_name, include_out_of_stock=include_out_of_stock
+    )
+
+
+@mcp.tool(annotations=WRITE)
+def add_pantry_items(items: list[PantryItemInput], location_name: str | None = None) -> dict:
+    """Add one or more items to a pantry location in a single step.
+
+    Items already in that location and in stock are skipped. Items there but
+    marked out of stock are put back in stock instead of duplicated.
+
+    Args:
+        items: Items to add, each with a name and optional quantity, note and expiration date.
+        location_name: Pantry location name, e.g. "Freezer"; omit for the default location.
+    """
+    return tasks.add_pantry_items(
+        _client(), [item.model_dump() for item in items], location_name=location_name
+    )
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True})
+def remove_pantry_items(
+    names: list[str], location_name: str | None = None, out_of_stock_only: bool = False
+) -> dict:
+    """Remove items from the pantry by name, or just mark them out of stock.
+
+    Removing deletes the item from Paprika. With out_of_stock_only the item stays
+    in the pantry marked out of stock, which add_pantry_items can undo.
+    Names must match the item's full name (case-insensitive); call
+    list_pantry_items to see exact names. Unmatched names are returned in
+    not_found. Without location_name, a name found in more than one location is
+    left alone and returned in ambiguous.
+
+    Args:
+        names: Pantry item names to remove.
+        location_name: Pantry location to remove from; omit to search all locations.
+        out_of_stock_only: Mark out of stock instead of deleting (default false).
+    """
+    return tasks.remove_pantry_items(
+        _client(), names, location_name=location_name, out_of_stock_only=out_of_stock_only
+    )
+
+
 if __name__ == "__main__":
     mcp.run(transport="http", host="127.0.0.1", port=8000)

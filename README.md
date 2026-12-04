@@ -66,6 +66,7 @@ paprika menuitems listMenuItems            # items across all saved menus
 paprika menuitems createMenuItems          # add or update menu items (gzip multipart)
 
 paprika pantry listPantryItems           # pantry inventory
+paprika pantry savePantryItems --data items.gz # add, update or delete (deleted: true) pantry items (gzip multipart, v3)
 paprika pantrylocations listPantryLocations # Paprika 4 pantry locations
 paprika recipesearches listSavedSearches  # saved advanced searches
 paprika recipesearches saveSavedSearch <name> --rules-file rules.json
@@ -143,6 +144,8 @@ $HOME/.local/bin/paprika-mcp --help
 | `list_categories(cookbook_uid?)` | List categories across all cookbooks or within one cookbook |
 | `list_pantry_locations` | List pantry locations |
 | `list_pantry_items(location_uid?, include_out_of_stock?)` | List pantry items, optionally by location |
+| `add_pantry_items(items, location_name?)` | Add items to a pantry location by name; restocks out-of-stock ones |
+| `remove_pantry_items(names, location_name?, out_of_stock_only?)` | Delete pantry items by name, or mark them out of stock |
 | `list_saved_searches` | List saved advanced searches |
 | `save_saved_search(name, rules, sort_order?, order_flag?, uid?)` | Create or update a saved advanced search |
 | `list_grocery_lists` | List all grocery lists |
@@ -157,7 +160,7 @@ $HOME/.local/bin/paprika-mcp --help
 
 ### Remote server (claude.ai connector)
 
-`paprika_remote.py:mcp` (which loads `paprika_mcp/remote.py`) is a hosted variant for FastMCP Cloud / Prefect Horizon that you add in claude.ai as a custom connector. Its tools are task-shaped: they take grocery list names instead of UIDs, default to your default list, and return compact, readable results.
+`paprika_remote.py:mcp` (which loads `paprika_mcp/remote.py`) is a hosted variant for FastMCP Cloud / Prefect Horizon that you add in claude.ai as a custom connector. Its tools are task-shaped: they take grocery list and pantry location names instead of UIDs, default to your default list or location, and return compact, readable results.
 
 | Tool | What it does |
 |------|--------------|
@@ -168,6 +171,9 @@ $HOME/.local/bin/paprika-mcp --help
 | `add_grocery_items(items, list_name?)` | Add several items at once; skips ones already on the list |
 | `add_recipe_to_grocery_list(uid, list_name?, exclude?, skip_pantry_items?)` | Add a recipe's ingredients, linked to the recipe; flags or skips what's in your pantry |
 | `check_off_grocery_items(names, list_name?, checked?)` | Check items off by name, or put them back |
+| `list_pantry_items(location_name?, include_out_of_stock?)` | What's in the pantry, grouped by location |
+| `add_pantry_items(items, location_name?)` | Add items to a pantry location (e.g. Freezer); skips ones already in stock |
+| `remove_pantry_items(names, location_name?, out_of_stock_only?)` | Delete pantry items by name, or just mark them out of stock |
 | `get_sync_status()` | Connection check (change counters, not item counts) |
 | `delete_my_stored_data()` | Delete your stored recipe index (see below); your Paprika account is unchanged |
 

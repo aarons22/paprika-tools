@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from .client import PaprikaClient
@@ -188,6 +188,210 @@ def check_off_grocery_items(
     client.save_grocery_items(updates)
     key = "checked_off" if checked else "unchecked"
     return {"list": grocery_list.get("name"), key: changed, "not_found": not_found}
+
+
+# --- Pantry ---
+
+
+def resolve_pantry_location(locations: list[dict], name: str | None) -> dict:
+    """Pick a pantry location by name (case-insensitive), or the default one.
+
+    Same matching as grocery lists: exact name, then a unique partial match.
+    """
+    if not locations:
+        raise NotFoundError("This Paprika account has no pantry locations.")
+    available = ", ".join(sorted(str(loc.get("name")) for loc in locations))
+    if name is None or not name.strip():
+        default = next((loc for loc in locations if loc.get("is_default")), None)
+        return default or sorted(locations, key=lambda loc: loc.get("order_flag") or 0)[0]
+    wanted = name.strip().casefold()
+    exact = [loc for loc in locations if str(loc.get("name", "")).casefold() == wanted]
+    if len(exact) == 1:
+        return exact[0]
+    partial = [loc for loc in locations if wanted in str(loc.get("name", "")).casefold()]
+    if len(partial) == 1:
+        return partial[0]
+    if len(exact) + len(partial) > 1:
+        matches = ", ".join(sorted(str(loc.get("name")) for loc in (exact or partial)))
+        raise NotFoundError(f"'{name}' matches more than one pantry location: {matches}.")
+    raise NotFoundError(f"No pantry location named '{name}'. Locations: {available}.")
+
+
+def _item_location_uid(item: dict, default_uid: str | None) -> str | None:
+    """An item's location UID; Paprika may send null for the default location."""
+    uid = item.get("location_uid")
+    return str(uid).lower() if uid else (default_uid.lower() if default_uid else None)
+
+
+def _pantry_context(client: PaprikaClient) -> tuple[list[dict], dict[str, str], str | None]:
+    locations = client.list_pantry_locations()
+    names = {str(loc.get("uid", "")).lower(): str(loc.get("name") or "") for loc in locations}
+    default = next((loc for loc in locations if loc.get("is_default")), None)
+    return locations, names, (default or {}).get("uid")
+
+
+def _pantry_view(item: dict) -> dict[str, Any]:
+    view: dict[str, Any] = {"name": item.get("ingredient") or ""}
+    if item.get("quantity"):
+        view["quantity"] = item["quantity"]
+    if item.get("notes"):
+        view["note"] = item["notes"]
+    if item.get("has_expiration") and item.get("expiration_date"):
+        view["expires"] = str(item["expiration_date"])[:10]
+    if not item.get("in_stock"):
+        view["in_stock"] = False
+    return view
+
+
+def list_pantry_items(
+    client: PaprikaClient, location_name: str | None = None, include_out_of_stock: bool = False
+) -> dict[str, Any]:
+    """Return pantry items grouped by location (one location when named)."""
+    locations, names, default_uid = _pantry_context(client)
+    wanted = None
+    if location_name is not None and location_name.strip():
+        wanted = str(resolve_pantry_location(locations, location_name)["uid"]).lower()
+    grouped: dict[str, list[dict]] = {}
+    count = 0
+    for item in sorted(client.list_pantry_items(), key=lambda i: str(i.get("ingredient") or "").casefold()):
+        loc_uid = _item_location_uid(item, default_uid)
+        if wanted is not None and loc_uid != wanted:
+            continue
+        if not include_out_of_stock and not item.get("in_stock"):
+            continue
+        grouped.setdefault(names.get(loc_uid or "", "Unknown location"), []).append(_pantry_view(item))
+        count += 1
+    return {"count": count, "locations": grouped}
+
+
+def add_pantry_items(
+    client: PaprikaClient, items: list[dict], location_name: str | None = None
+) -> dict[str, Any]:
+    """Add items (each ``{name, quantity?, note?, expiration_date?}``) to a location.
+
+    An item already in that location and in stock is skipped. One that is there
+    but out of stock is marked in stock again, with any new quantity or note.
+    """
+    locations, _, default_uid = _pantry_context(client)
+    location = resolve_pantry_location(locations, location_name)
+    location_uid = str(location["uid"])
+    existing = {
+        str(i.get("ingredient") or "").casefold(): i
+        for i in client.list_pantry_items()
+        if _item_location_uid(i, default_uid) == location_uid.lower()
+    }
+    now = datetime.now().strftime("%Y-%m-%d 00:00:00")
+    records: list[dict] = []
+    added: list[str] = []
+    restocked: list[str] = []
+    skipped: list[str] = []
+    for entry in items:
+        name = str(entry.get("name") or "").strip()
+        if not name:
+            continue
+        quantity = str(entry.get("quantity") or "")
+        note = str(entry.get("note") or "")
+        expires = _parse_expiration(entry.get("expiration_date"))
+        current = existing.get(name.casefold())
+        if current is not None and current.get("in_stock"):
+            skipped.append(current.get("ingredient") or name)
+            continue
+        if current is not None:
+            record = {**current, "in_stock": True, "purchase_date": now}
+            if quantity:
+                record["quantity"] = quantity
+            if note:
+                record["notes"] = note
+            if expires:
+                record.update(expiration_date=expires, has_expiration=True)
+            restocked.append(current.get("ingredient") or name)
+        else:
+            record = {
+                "uid": str(uuid.uuid4()).upper(),
+                "ingredient": name,
+                "quantity": quantity,
+                "notes": note,
+                "aisle": "",  # Paprika assigns the aisle from the ingredient
+                "aisle_uid": None,
+                "location_uid": location_uid,
+                "purchase_date": now,
+                "expiration_date": expires,
+                "has_expiration": expires is not None,
+                "in_stock": True,
+            }
+            added.append(name)
+        existing[name.casefold()] = record
+        records.append(record)
+    client.save_pantry_items(records)
+    result: dict[str, Any] = {"location": location.get("name"), "added": added}
+    if restocked:
+        result["restocked"] = restocked
+    if skipped:
+        result["already_in_pantry"] = skipped
+    return result
+
+
+def _parse_expiration(value: Any) -> str | None:
+    if value is None or not str(value).strip():
+        return None
+    try:
+        return date.fromisoformat(str(value).strip()[:10]).strftime("%Y-%m-%d 00:00:00")
+    except ValueError as exc:
+        raise ValueError(f"expiration_date must be YYYY-MM-DD, got {value!r}") from exc
+
+
+def remove_pantry_items(
+    client: PaprikaClient,
+    names: list[str],
+    location_name: str | None = None,
+    out_of_stock_only: bool = False,
+) -> dict[str, Any]:
+    """Delete pantry items by name, or just mark them out of stock.
+
+    Without a location, a name may match in any location, but a name found in
+    more than one location is left alone and reported in ``ambiguous``.
+    """
+    locations, loc_names, default_uid = _pantry_context(client)
+    wanted = None
+    location = None
+    if location_name is not None and location_name.strip():
+        location = resolve_pantry_location(locations, location_name)
+        wanted = str(location["uid"]).lower()
+    by_name: dict[str, list[dict]] = {}
+    for item in client.list_pantry_items():
+        if wanted is not None and _item_location_uid(item, default_uid) != wanted:
+            continue
+        by_name.setdefault(str(item.get("ingredient") or "").casefold(), []).append(item)
+
+    updates: list[dict] = []
+    changed: list[str] = []
+    not_found: list[str] = []
+    ambiguous: dict[str, list[str]] = {}
+    for name in names:
+        key = name.strip().casefold()
+        matches = by_name.get(key)
+        if not matches:
+            not_found.append(name)
+            continue
+        places = {_item_location_uid(m, default_uid) for m in matches}
+        if wanted is None and len(places) > 1:
+            ambiguous[name] = sorted(loc_names.get(p or "", "Unknown location") for p in places)
+            continue
+        by_name.pop(key)
+        for item in matches:
+            updates.append({**item, "in_stock": False} if out_of_stock_only else {**item, "deleted": True})
+        changed.append(matches[0].get("ingredient") or name)
+    client.save_pantry_items(updates)
+    result: dict[str, Any] = {
+        "marked_out_of_stock" if out_of_stock_only else "removed": changed,
+        "not_found": not_found,
+    }
+    if location is not None:
+        result["location"] = location.get("name")
+    if ambiguous:
+        result["ambiguous"] = ambiguous
+        result["note"] = "Names in ambiguous are in more than one location; pass location_name."
+    return result
 
 
 # --- Meal plan ---

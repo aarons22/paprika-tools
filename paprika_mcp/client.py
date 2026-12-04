@@ -180,6 +180,19 @@ class PaprikaClient:
         """Return pantry items, including location and stock metadata."""
         return self._request("GET", "/v3/sync/pantry/")["result"]
 
+    def save_pantry_items(self, items: list[dict]) -> dict:
+        """Create, update or delete pantry items in one request.
+
+        Each dict must be a complete pantry record (Paprika replaces the whole
+        item). Set ``deleted: True`` on a record to delete it.
+        """
+        if not items:
+            return {"result": True}
+        response = self._post_gzip_array("/v3/sync/pantry/", items)
+        if response.get("result") is not True:
+            raise RuntimeError(f"Paprika did not accept the pantry change: {response!r}")
+        return response
+
     def list_saved_searches(self) -> list[dict]:
         """Return Paprika 4 saved advanced searches."""
         return self._request("GET", "/v3/sync/recipesearches/")["result"]

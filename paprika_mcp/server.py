@@ -1,5 +1,6 @@
 from fastmcp import FastMCP
 
+from . import tasks
 from .client import PaprikaClient
 from .config import get_settings, recipe_index_path, token_cache_path
 from .recipe_index import sync_recipe_index
@@ -178,6 +179,32 @@ def list_pantry_items(location_uid: str | None = None, include_out_of_stock: boo
     if not include_out_of_stock:
         items = [item for item in items if item.get("in_stock")]
     return items
+
+
+@mcp.tool()
+def add_pantry_items(items: list[dict], location_name: str | None = None) -> dict:
+    """Add items to a pantry location by name.
+
+    Each item is {"name", "quantity"?, "note"?, "expiration_date"? (YYYY-MM-DD)}.
+    Items already in that location and in stock are skipped; out-of-stock ones
+    are put back in stock. location_name matches case-insensitively (partial
+    names work); omit it for the default location.
+    """
+    return tasks.add_pantry_items(_client(), items, location_name=location_name)
+
+
+@mcp.tool()
+def remove_pantry_items(
+    names: list[str], location_name: str | None = None, out_of_stock_only: bool = False
+) -> dict:
+    """Delete pantry items by full name (case-insensitive), or mark them out of stock.
+
+    Without location_name every location is searched, but a name found in more
+    than one location is left alone and returned in ambiguous.
+    """
+    return tasks.remove_pantry_items(
+        _client(), names, location_name=location_name, out_of_stock_only=out_of_stock_only
+    )
 
 
 @mcp.tool()
