@@ -157,7 +157,16 @@ $HOME/.local/bin/paprika-mcp --help
 
 ### Remote server (claude.ai connector)
 
-`paprika_remote.py:mcp` (which loads `paprika_mcp/remote.py`) is a hosted variant for FastMCP Cloud / Prefect Horizon that you add in claude.ai as a custom connector. It currently exposes one tool, `get_sync_status`.
+`paprika_remote.py:mcp` (which loads `paprika_mcp/remote.py`) is a hosted variant for FastMCP Cloud / Prefect Horizon that you add in claude.ai as a custom connector. Its tools are task-shaped: they take grocery list names instead of UIDs, default to your default list, and return compact, readable results.
+
+| Tool | What it does |
+|------|--------------|
+| `get_week_plan(start_date?, days?)` | Meal plan day by day, empty days included |
+| `get_recipe(uid)` | Readable recipe: ingredients and directions as lists, plus servings, times, source |
+| `list_grocery_items(list_name?, include_checked?)` | What's on a list, grouped by aisle |
+| `add_grocery_items(items, list_name?)` | Add several items at once; skips ones already on the list |
+| `check_off_grocery_items(names, list_name?, checked?)` | Check items off by name, or put them back |
+| `get_sync_status()` | Connection check (change counters, not item counts) |
 
 **No Paprika credentials are stored on the server.** On connect, claude.ai opens a sign-in page that the server itself serves. You enter your Paprika email and password, the server exchanges them for a Paprika token and discards the password, and the token travels sealed (encrypted) inside the OAuth access token claude.ai holds. Nothing is persisted server-side. Every OAuth artifact is sealed with one server key, so rotating `PAPRIKA_MCP_SECRET` revokes all connections.
 
