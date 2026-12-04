@@ -48,7 +48,7 @@ var recipesUpsertRecipeCmd = &cobra.Command{
 		if _mpErr = _mpWriter.Close(); _mpErr != nil {
 			return fmt.Errorf("closing multipart writer: %w", _mpErr)
 		}
-		resp, err := c.DoMultipart("POST", "/recipes/{uid}/", pathParams, queryParams, &_mpBuf, _mpWriter.FormDataContentType())
+		resp, err := c.DoMultipart("POST", "/recipe/{uid}/", pathParams, queryParams, &_mpBuf, _mpWriter.FormDataContentType())
 		if err != nil {
 			return err
 		}
