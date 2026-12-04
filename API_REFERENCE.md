@@ -50,6 +50,7 @@ to the underlying API. Meal-plan writes are intentionally not exposed.
 - `create_cookbook(name, order_flag?)`
 - `save_saved_search(name, rules, sort_order?, order_flag?, uid?)`
 - `add_menu_item(menu_uid, name, day, recipe_uid?, order_flag?, type_uid?, scale?, is_ingredient?)`
+- `add_pantry_items(items, location_name?)` and `remove_pantry_items(names, location_name?, out_of_stock_only?)` - Same behavior as the remote tools below.
 
 **Core read tools:**
 - `get_sync_status`, `list_recipes`, `list_cookbook_recipes`, `get_recipe`, `list_cookbooks`, `list_categories(cookbook_uid?)`, `list_pantry_locations`, `list_pantry_items`, `list_saved_searches`, `list_grocery_lists`, `list_grocery_items`, `list_meal_plans`, `list_menus`, `list_menu_items`
@@ -64,6 +65,10 @@ to the underlying API. Meal-plan writes are intentionally not exposed.
   - `get_recipe(uid)`: a readable view. `ingredients` and `directions` are split into lists, and hashes, photo fields and empty fields are dropped. `categories` are shown as names. `cookbook` is the cookbook name (a null `cookbook_uid` means the default cookbook), `favorite` is `on_favorites`, and `nutrition` is `nutritional_info` split into lines. `rating` is omitted when it is 0 (unrated).
   - `list_grocery_items(list_name?, include_checked=false)`: items grouped by aisle (`Other` when no aisle is assigned).
   - `add_grocery_items(items, list_name?)`: one batched POST. Items whose name is already on the list unchecked are skipped, `ingredient` is the lowercased name, and `aisle` is left empty for Paprika to assign.
+  - `list_pantry_items(location_name?, include_out_of_stock=false)`: items grouped by location name. A null `location_uid` counts as the default location.
+  - `add_pantry_items(items, location_name?)`: each item is `{name, quantity?, note?, expiration_date? (YYYY-MM-DD)}`. One batched POST to `/v3/sync/pantry/`. New items get an uppercase UUID, today's `purchase_date`, and an empty aisle. A name already in stock in that location is skipped (`already_in_pantry`); one that is out of stock is re-POSTed with `in_stock: true` and any new quantity, note or expiration (`restocked`). Omitting the location uses the default location.
+  - `remove_pantry_items(names, location_name?, out_of_stock_only=false)`: matches whole ingredient names case-insensitively and re-POSTs each match with `deleted: true` (a hard delete; the item disappears from GET), or with `in_stock: false` when `out_of_stock_only` is set. Without a location, every location is searched, and a name found in more than one location is left alone and reported in `ambiguous`.
+  - Pantry location names resolve like grocery list names.
   - `check_off_grocery_items(names, list_name?, checked=true)`: re-POSTs the full records with `purchased` flipped (checking off is Paprika's soft delete). Matching is case-insensitive on the whole name, and every matching item is updated.
   - List names resolve case-insensitively: an exact match first, then a unique partial match. Omitting the name uses the default list. An unknown or ambiguous name returns the available list names.
 - Auth is per user. The server is its own OAuth 2.1 authorization server: dynamic client registration, PKCE, and a `/login` page that calls `POST /v1/account/login/` and discards the password. The resulting Paprika token is sealed into access and refresh tokens. When durable indexing is configured, successful authorization-code exchange sends a signed, AES-GCM-sealed Paprika token to the Cloudflare index Worker. The Worker keeps it encrypted in R2 for daily sync checks. It stops using the copy 90 days after connection and removes it in the next daily cleanup, unless `delete_my_stored_data` removes it earlier. Scheduled checks do not renew its lifetime; reconnecting does. The Worker uses a separate `PAPRIKA_MCP_INDEX_SECRET` rather than the OAuth secret. The login page discloses this and requires consent.
@@ -768,8 +773,11 @@ and `in_stock`. Items in the default location were observed with
 UID and maps it to those null values. The pantry item endpoint also works
 under v2; pantry locations require v3.
 
-The endpoints advertise POST, but non-empty pantry-location and pantry-item
-writes were not tested; this tooling exposes read operations only.
+Pantry items are written by POSTing a gzip-compressed JSON array of complete
+records to `/v3/sync/pantry/` as multipart field `data` (verified live). New
+items need a client-generated uppercase UUID and a `location_uid`. To delete,
+POST the record with `deleted: true`; it then disappears from GET. Writes to
+pantry locations were not tested.
 
 ### Saved Advanced Searches (Paprika 4)
 

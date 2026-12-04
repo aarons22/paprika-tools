@@ -803,6 +803,9 @@ components:
         in_stock:
           type: boolean
           description: Whether the item is currently in stock.
+        deleted:
+          type: boolean
+          description: Write-only. Set true and POST the record to delete the item.
 
     PantryLocation:
       type: object
@@ -854,6 +857,15 @@ components:
     SavedSearchUploadBody:
       type: object
       description: Gzip-compressed JSON array of SavedSearch objects in multipart field data.
+      required: [data]
+      properties:
+        data:
+          type: string
+          format: binary
+
+    PantryUploadBody:
+      type: object
+      description: Gzip-compressed JSON array of PantryItem objects in multipart field data.
       required: [data]
       properties:
         data:
@@ -1247,13 +1259,15 @@ paths:
 
   # --- Pantry ---
   /pantry/:
+    servers:
+      - url: https://www.paprikaapp.com/api/v3/sync
     get:
       operationId: listPantryItems
       summary: List pantry inventory items
       description: >
         Returns all pantry inventory items, including their location UID,
         notes, dates, and stock status. Both v2 and v3 sync endpoints returned
-        this shape in live read-only checks.
+        this shape in live read-only checks. Writes were verified on v3.
       tags: [pantry]
       responses:
         "200":
@@ -1262,6 +1276,32 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PantryListResult'
+
+    post:
+      operationId: savePantryItems
+      summary: Create, update, or delete pantry items
+      description: >
+        Sends a gzip-compressed JSON array of complete PantryItem records as
+        multipart/form-data; Paprika replaces each record whole. Client must
+        generate a UUID4 (uppercase) for each new item. `location_uid` is the
+        pantry location UID; `purchase_date` and `expiration_date` use
+        "YYYY-MM-DD HH:MM:SS". Send `aisle: ""` and `aisle_uid: null` to leave
+        the aisle unassigned. Delete: set `deleted: true` and POST the record;
+        the item then disappears from GET. Verified live against v3 sync.
+      tags: [pantry]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PantryUploadBody'
+      responses:
+        "200":
+          description: Pantry items saved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BoolResult'
 
   /pantrylocations/:
     servers:
