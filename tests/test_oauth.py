@@ -293,7 +293,8 @@ class StorageConsentTests(unittest.TestCase):
         with TestClient(self.app, base_url=BASE_URL, follow_redirects=False) as client:
             page = client.get("/login", params={"txn": self.txn}).text
             self.assertIn("Unofficial", page)
-            self.assertIn("encrypted, on this server", page)
+            self.assertIn("encrypted index of your recipes", page)
+            self.assertIn("How your data is handled", page)
             self.assertIn('name="consent"', page)
             with patch("paprika_mcp.oauth.PaprikaClient.login", return_value="TOK") as login:
                 refused = client.post("/login", data={"txn": self.txn, "email": "Me@x.com", "password": "pw"})
