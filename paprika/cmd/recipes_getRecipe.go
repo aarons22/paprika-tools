@@ -19,7 +19,7 @@ var recipesGetRecipeCmd = &cobra.Command{
 		pathParams := map[string]string{}
 		pathParams["uid"] = args[0]
 		queryParams := map[string]string{}
-		resp, err := c.Do("GET", "/recipes/{uid}/", pathParams, queryParams, nil)
+		resp, err := c.Do("GET", "/recipe/{uid}/", pathParams, queryParams, nil)
 		if err != nil {
 			return err
 		}

@@ -18,11 +18,9 @@ info:
     Responses from some endpoints may also be gzip-compressed; clients should
     check for the 0x1f 0x8b magic bytes and decompress accordingly.
 
-    **Recipe path note:** The underlying Paprika API uses the singular path
-    `/v2/sync/recipe/{uid}/` for individual recipe operations. In this spec the
-    path is normalised to `/recipes/{uid}/` (plural) for a consistent CLI
-    experience; the default base URL already includes `/v2/sync` so the effective
-    URL is identical.
+    **Recipe path note:** Listing recipes uses the plural `/recipes/`, but
+    individual recipe operations use the singular `/recipe/{uid}/`. The plural
+    `/recipes/{uid}/` returns 404.
 
     **Paprika 4 note:** Cookbooks, pantry locations, and saved searches use
     `/v3/sync/` endpoints. Most other documented sync endpoints use `/v2/sync/`.
@@ -939,7 +937,7 @@ paths:
       description: >
         Returns only uid and hash for each recipe. Designed for efficient
         change detection: compare hashes against cached values to determine
-        which recipes need a full fetch. Use GET /recipes/{uid}/ for full details.
+        which recipes need a full fetch. Use GET /recipe/{uid}/ for full details.
       tags: [recipes]
       responses:
         "200":
@@ -949,7 +947,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/RecipeListResult'
 
-  /recipes/{uid}/:
+  /recipe/{uid}/:
     get:
       operationId: getRecipe
       summary: Get full recipe details
@@ -957,9 +955,6 @@ paths:
         Returns the complete recipe object for the specified UID.
         Part of the two-step sync pattern: list first, then fetch only
         recipes with changed hashes.
-
-        Note: the underlying Paprika API uses the singular path `/v2/sync/recipe/{uid}/`.
-        This spec normalises it to `/recipes/{uid}/` for a consistent CLI experience.
       tags: [recipes]
       parameters:
         - name: uid
@@ -990,8 +985,6 @@ paths:
         recipes. Update the `hash` field whenever content changes.
 
         Soft delete: set `in_trash: true` and POST the update.
-
-        Note: the underlying Paprika API uses the singular path `/v2/sync/recipe/{uid}/`.
       tags: [recipes]
       parameters:
         - name: uid

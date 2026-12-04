@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from . import tasks
 from .client import PaprikaClient
 from .oauth import PAPRIKA_TOKEN_CLAIM, PaprikaOAuthProvider
+from .recipe_cache import RecipeCache, cache_key
 
 auth = PaprikaOAuthProvider(
     base_url=os.environ.get("PAPRIKA_MCP_BASE_URL", "http://localhost:8000"),
@@ -29,12 +30,19 @@ auth = PaprikaOAuthProvider(
 mcp = FastMCP("Unofficial Paprika MCP", auth=auth)
 
 
-def _client() -> PaprikaClient:
+recipe_cache = RecipeCache()
+
+
+def _paprika_token() -> str:
     access_token = get_access_token()
     paprika_token = (access_token.claims or {}).get(PAPRIKA_TOKEN_CLAIM) if access_token else None
     if not paprika_token:
         raise RuntimeError("Not signed in to Paprika; reconnect the Paprika connector.")
-    return PaprikaClient(token=paprika_token)
+    return paprika_token
+
+
+def _client() -> PaprikaClient:
+    return PaprikaClient(token=_paprika_token())
 
 
 READ_ONLY = {"readOnlyHint": True, "openWorldHint": True}
@@ -74,11 +82,46 @@ def get_week_plan(start_date: str | None = None, days: int = 7) -> list[dict]:
 
 
 @mcp.tool(annotations=READ_ONLY)
-def get_recipe(uid: str) -> dict:
-    """Read a recipe: ingredients and directions as lists, plus servings, times, source, notes.
+def find_recipes(
+    query: str | None = None,
+    ingredients: list[str] | None = None,
+    category: str | None = None,
+    cookbook: str | None = None,
+    favorites_only: bool = False,
+    limit: int = 20,
+) -> dict:
+    """Search all recipes, e.g. "chicken recipes", "something with leeks and potatoes".
+
+    Every filter given must match. Returns short summaries (uid, name, cookbook,
+    categories, rating, total time); pass a uid to get_recipe for the full recipe.
+
+    The first search in a while indexes the account's recipes, which can take a
+    few calls for large libraries: if the result has a "note" saying indexing is
+    still in progress, search again to cover the remaining recipes.
 
     Args:
-        uid: Recipe UID, e.g. from a get_week_plan meal's recipe_uid.
+        query: Words that must all appear in the recipe name.
+        ingredients: Ingredient words that must all appear, e.g. ["leek", "potato"].
+        category: Category name, e.g. "Dinner".
+        cookbook: Cookbook name (partial names work); omit to search all cookbooks.
+        favorites_only: Only recipes marked as favorites.
+        limit: Maximum results, 1-50 (default 20).
+    """
+    token = _paprika_token()
+    return tasks.find_recipes(
+        PaprikaClient(token=token), recipe_cache, cache_key(token),
+        query=query, ingredients=ingredients, category=category,
+        cookbook=cookbook, favorites_only=favorites_only, limit=limit,
+    )
+
+
+@mcp.tool(annotations=READ_ONLY)
+def get_recipe(uid: str) -> dict:
+    """Read a recipe: ingredients and directions as lists, plus servings, times, difficulty,
+    rating (absent when unrated), favorite, cookbook, categories, nutrition, source and notes.
+
+    Args:
+        uid: Recipe UID from find_recipes or a get_week_plan meal's recipe_uid.
     """
     return tasks.get_recipe(_client(), uid)
 
@@ -108,6 +151,31 @@ def add_grocery_items(items: list[GroceryItemInput], list_name: str | None = Non
     """
     return tasks.add_grocery_items(
         _client(), [item.model_dump() for item in items], list_name=list_name
+    )
+
+
+@mcp.tool(annotations=WRITE)
+def add_recipe_to_grocery_list(
+    uid: str,
+    list_name: str | None = None,
+    exclude: list[str] | None = None,
+    skip_pantry_items: bool = False,
+) -> dict:
+    """Add a recipe's ingredients to a grocery list, linked to the recipe.
+
+    Each ingredient line becomes an item with its quantity ("2 cups") and any
+    prep note ("chopped"). Section headers are ignored and ingredients already on
+    the list are skipped. Ingredients matching an in-stock pantry item are listed
+    in in_pantry; they're still added unless skip_pantry_items is true.
+
+    Args:
+        uid: Recipe UID from find_recipes or get_week_plan.
+        list_name: Grocery list name; omit for the default list.
+        exclude: Ingredient words to leave out, e.g. ["salt", "olive oil"].
+        skip_pantry_items: Leave out ingredients that are in stock in the pantry.
+    """
+    return tasks.add_recipe_to_grocery_list(
+        _client(), uid, list_name=list_name, exclude=exclude, skip_pantry_items=skip_pantry_items
     )
 
 
