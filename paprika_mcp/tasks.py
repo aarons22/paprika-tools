@@ -384,13 +384,21 @@ def find_recipes(
         results.append(view)
 
     response: dict[str, Any] = {"total_matches": len(matches), "recipes": results}
-    if refreshed.pending:
-        minutes = max(1, round(refreshed.pending * FETCH_INTERVAL_SECONDS / 60))
-        response["note"] = (
-            f"Indexing in the background: searched the {len(refreshed.recipes)} recipes indexed so far; "
-            f"{refreshed.pending} more will be searchable in about {minutes} min. Results may be incomplete "
-            "until then, so if the recipe isn't found, say indexing is still in progress."
-        )
+    if refreshed.pending < 0 and cache.external_index:
+        response["note"] = "Recipe indexing is starting. Results may be incomplete until it finishes."
+    elif refreshed.pending:
+        if cache.external_index:
+            response["note"] = (
+                f"Indexing in the background: searched the {len(refreshed.recipes)} recipes indexed so far; "
+                f"{refreshed.pending} more remain. Results may be incomplete until indexing finishes."
+            )
+        else:
+            minutes = max(1, round(refreshed.pending * FETCH_INTERVAL_SECONDS / 60))
+            response["note"] = (
+                f"Indexing in the background: searched the {len(refreshed.recipes)} recipes indexed so far; "
+                f"{refreshed.pending} more will be searchable in about {minutes} min. Results may be incomplete "
+                "until then, so if the recipe isn't found, say indexing is still in progress."
+            )
     return response
 
 

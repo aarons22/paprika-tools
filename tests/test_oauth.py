@@ -163,10 +163,17 @@ class RemoteOAuthFlowTests(unittest.TestCase):
             }
             bad = client.post("/token", data={**token_req, "code_verifier": "wrong" * 10})
             self.assertEqual(bad.json()["error"], "invalid_grant")
-            tok = client.post("/token", data={**token_req, "code_verifier": verifier})
+            started = []
+
+            async def start_index(account, token):
+                started.append((account, token))
+
+            with patch.object(self.remote.auth, "_start_index", start_index):
+                tok = client.post("/token", data={**token_req, "code_verifier": verifier})
             self.assertEqual(tok.status_code, 200, tok.text)
             tokens = tok.json()
             self.assertNotIn("PAPRIKA-TOKEN", json.dumps(tokens))
+            self.assertEqual(started, [(account_id(SECRET, "a@b.c"), "PAPRIKA-TOKEN")])
 
             # Refresh works too.
             refreshed = client.post(

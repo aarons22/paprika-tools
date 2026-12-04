@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field
 
 from . import tasks
 from .client import PaprikaClient
+from .index_dispatch import IndexDispatcher
 from .index_store import INDEX_TTL_SECONDS, CloudflareKVIndexStore
 from .oauth import ACCOUNT_CLAIM, PAPRIKA_TOKEN_CLAIM, PaprikaOAuthProvider
 from .recipe_cache import RecipeCache, cache_key
@@ -35,26 +36,44 @@ logging.getLogger("paprika_mcp").setLevel(logging.INFO)
 
 _secret = os.environ["PAPRIKA_MCP_SECRET"]
 _kv = [os.environ.get(f"PAPRIKA_MCP_KV_{name}") for name in ("ACCOUNT_ID", "NAMESPACE_ID", "API_TOKEN")]
+_index_secret = os.environ.get("PAPRIKA_MCP_INDEX_SECRET")
+_index_worker_url = os.environ.get("PAPRIKA_MCP_INDEX_WORKER_URL")
 if any(_kv) and not all(_kv):
     raise RuntimeError("Set all of PAPRIKA_MCP_KV_ACCOUNT_ID, _NAMESPACE_ID and _API_TOKEN, or none.")
+if bool(_index_secret) != bool(_index_worker_url) or (_index_secret and not all(_kv)):
+    raise RuntimeError("Set PAPRIKA_MCP_INDEX_SECRET and _INDEX_WORKER_URL together with Cloudflare KV.")
+if _index_secret and len(_index_secret) < 32:
+    raise RuntimeError("PAPRIKA_MCP_INDEX_SECRET must be at least 32 characters.")
 index_store = (
-    CloudflareKVIndexStore(secret=_secret, cf_account_id=_kv[0], namespace_id=_kv[1], api_token=_kv[2])
+    CloudflareKVIndexStore(
+        secret=_index_secret or _secret, legacy_secret=_secret,
+        workflow_format=bool(_index_secret),
+        cf_account_id=_kv[0], namespace_id=_kv[1], api_token=_kv[2],
+    )
     if all(_kv)
     else None
+)
+index_dispatcher = (
+    IndexDispatcher(url=_index_worker_url, secret=_index_secret, store=index_store)
+    if _index_secret and _index_worker_url and index_store else None
 )
 
 auth = PaprikaOAuthProvider(
     base_url=os.environ.get("PAPRIKA_MCP_BASE_URL", "http://localhost:8000"),
     secret=_secret,
     stores_recipe_index=index_store is not None,
+    start_index=index_dispatcher.start if index_dispatcher else None,
 )
 
 _DAYS = INDEX_TTL_SECONDS // 86400
 _STORAGE_INSTRUCTIONS = (
     f" To make recipe search fast, this server stores an encrypted index of the user's recipes"
     f" (names, categories, ratings, times, ingredient text) in Cloudflare storage run by the server's"
-    f" operator, not by Paprika. The operator can decrypt it. It is deleted after {_DAYS} days without"
-    f" use, or immediately via delete_my_stored_data."
+    f" operator, not by Paprika. The operator can decrypt it. It is deleted {_DAYS} days after"
+    f" its last update, or immediately via delete_my_stored_data."
+    + (" An encrypted Paprika token is kept in Cloudflare for daily recipe sync; it stops"
+       f" working {_DAYS} days after connection and is then removed. The operator can decrypt it."
+       " delete_my_stored_data removes it immediately." if index_dispatcher else "")
     if index_store is not None
     else " Recipe search keeps a temporary in-memory index that is never written to storage."
 )
@@ -71,7 +90,10 @@ mcp = FastMCP(
 )
 
 
-recipe_cache = RecipeCache(store=index_store)
+recipe_cache = RecipeCache(
+    store=index_store, background=index_dispatcher is None,
+    reload_store_on_refresh=index_dispatcher is not None,
+)
 
 
 def _paprika_token() -> str:
@@ -169,18 +191,24 @@ def find_recipes(
 
 @mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True,
                        "openWorldHint": False})
-def delete_my_stored_data() -> dict:
+async def delete_my_stored_data() -> dict:
     """Delete the recipe search index this server keeps for the user.
 
     Removes the encrypted index from storage and from memory and stops any
-    indexing in progress. Nothing in the user's Paprika account changes. The
-    next find_recipes call starts a fresh index; to stop that, remove the
-    connector instead.
+    indexing in progress. With durable indexing it also deletes the stored
+    Paprika token used for daily sync; indexing starts again only after the
+    user reconnects. Otherwise the next find_recipes call starts a fresh index;
+    to stop that, remove the connector instead. Nothing in the user's Paprika
+    account changes.
     """
     token = _paprika_token()
     account = _account()
+    if index_dispatcher and account:
+        await index_dispatcher.delete(account)
     recipe_cache.forget(account or cache_key(token), account)
     stored = "the encrypted index in storage and " if index_store is not None and account else ""
+    if index_dispatcher and account:
+        stored = "the encrypted index and stored Paprika token, stopped daily sync, and deleted "
     return {"deleted": f"Deleted {stored}the in-memory index. Your Paprika account is unchanged."}
 
 
