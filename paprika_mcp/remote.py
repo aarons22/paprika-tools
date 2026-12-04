@@ -117,7 +117,8 @@ def find_recipes(
 
 @mcp.tool(annotations=READ_ONLY)
 def get_recipe(uid: str) -> dict:
-    """Read a recipe: ingredients and directions as lists, plus servings, times, source, notes.
+    """Read a recipe: ingredients and directions as lists, plus servings, times, difficulty,
+    rating (absent when unrated), favorite, cookbook, categories, nutrition, source and notes.
 
     Args:
         uid: Recipe UID from find_recipes or a get_week_plan meal's recipe_uid.

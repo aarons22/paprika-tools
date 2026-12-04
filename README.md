@@ -163,7 +163,7 @@ $HOME/.local/bin/paprika-mcp --help
 |------|--------------|
 | `get_week_plan(start_date?, days?)` | Meal plan day by day, empty days included |
 | `find_recipes(query?, ingredients?, category?, cookbook?, favorites_only?, limit?)` | Search by name words, ingredients, category, cookbook or favorites |
-| `get_recipe(uid)` | Readable recipe: ingredients and directions as lists, plus servings, times, source |
+| `get_recipe(uid)` | Readable recipe: ingredients and directions as lists, plus servings, times, difficulty, rating, favorite, cookbook, categories, nutrition, source and notes |
 | `list_grocery_items(list_name?, include_checked?)` | What's on a list, grouped by aisle |
 | `add_grocery_items(items, list_name?)` | Add several items at once; skips ones already on the list |
 | `add_recipe_to_grocery_list(uid, list_name?, exclude?, skip_pantry_items?)` | Add a recipe's ingredients, linked to the recipe; flags or skips what's in your pantry |

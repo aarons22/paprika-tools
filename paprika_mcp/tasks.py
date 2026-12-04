@@ -261,13 +261,24 @@ def get_recipe(client: PaprikaClient, uid: str) -> dict[str, Any]:
     """Return a recipe as readable fields, dropping sync and photo plumbing."""
     recipe = client.get_recipe(uid)
     view: dict[str, Any] = {"uid": recipe.get("uid"), "name": recipe.get("name")}
-    for key in ("description", "servings", "prep_time", "cook_time", "total_time", "source", "source_url", "notes"):
+    for key in ("description", "servings", "prep_time", "cook_time", "total_time", "difficulty",
+                "source", "source_url", "notes"):
         if recipe.get(key):
             view[key] = recipe[key]
     if recipe.get("rating"):
         view["rating"] = recipe["rating"]
+    if recipe.get("on_favorites"):
+        view["favorite"] = True
+    cookbooks = client.list_cookbooks()
+    default_uid = next((b.get("uid") for b in cookbooks if b.get("is_default")), None)
+    book_uid = _recipe_cookbook_uid(recipe, default_uid)
+    book = next((b.get("name") for b in cookbooks if str(b.get("uid", "")).lower() == book_uid), None)
+    if book:
+        view["cookbook"] = book
     if recipe.get("categories"):
         view["categories"] = _category_names(recipe["categories"], _category_lookup(client))
+    if recipe.get("nutritional_info"):
+        view["nutrition"] = _lines(recipe["nutritional_info"])
     view["ingredients"] = _lines(recipe.get("ingredients"))
     view["directions"] = _lines(recipe.get("directions"))
     if recipe.get("in_trash"):
