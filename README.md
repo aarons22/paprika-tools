@@ -209,7 +209,16 @@ Environment variables:
 
 Set all three KV variables or none. Set both index Worker variables together, and only with KV. With durable indexing configured, the Worker must be deployed before the MCP server. The sign-in page discloses the stored index, 90-day token retention, and daily sync, and requires consent.
 
-The Worker source and Cloudflare CLI configuration are in `index_worker/`. It binds to the same KV namespace as the MCP server and provisions an R2 staging bucket. Install its dependencies with `npm install`, set the Worker secret `INDEX_SECRET` to the same value as `PAPRIKA_MCP_INDEX_SECRET`, then deploy with `npm run build` and `npx cf deploy`. Use a Cloudflare CLI login or API token for the intended account. Set `PAPRIKA_MCP_INDEX_WORKER_URL` to the deployed Worker URL and redeploy the MCP server. The Worker endpoint accepts only signed requests from the MCP server. Its daily 03:00 UTC trigger checks active accounts and cleans abandoned staging state.
+The Worker source and Cloudflare CLI configuration are in `index_worker/`. It binds to the same KV namespace as the MCP server (change the namespace ID in `cloudflare.config.ts` for your own account) and provisions an R2 staging bucket.
+
+Deploy it with Workers Builds, so every push to `main` that touches `index_worker/` redeploys it:
+1. In the Cloudflare dashboard, go to Workers & Pages → Create → Import a repository, and pick this repo.
+2. Set **Root directory** to `index_worker`, **Build command** to `npm ci`, and **Deploy command** to `npx cf deploy`. Set the production branch to `main`, set build watch paths to `index_worker/*`, and turn off builds for non-production branches (previews would share the production KV namespace).
+3. After the first deploy, add the runtime secret `INDEX_SECRET` under the Worker's **Settings → Variables & Secrets**, with the same value as `PAPRIKA_MCP_INDEX_SECRET`. Later deploys keep it.
+
+To deploy by hand instead, run `npm ci` and `npm run deploy` in `index_worker/` with a Cloudflare CLI login for the intended account.
+
+Then set `PAPRIKA_MCP_INDEX_WORKER_URL` to the Worker's URL and redeploy the MCP server. The Worker endpoint accepts only signed requests from the MCP server. Its daily 03:00 UTC trigger checks active accounts and cleans abandoned staging state.
 
 Deploy on FastMCP Cloud / Horizon:
 1. Create a hosted server from this repo, entrypoint `paprika_remote.py:mcp`, dependencies `pyproject.toml`.

@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "check": "tsc --noEmit",
-    "build": "cf build"
+    "build": "cf build",
+    "deploy": "cf deploy"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^2.0.0-rc.9",
