@@ -42,6 +42,9 @@ class FakeClient:
     def get_recipe(self, uid):
         return self.recipe
 
+    def list_categories(self):
+        return [{"uid": "CAT-BAKE", "name": "Baking"}]
+
 
 class ResolveGroceryListTests(unittest.TestCase):
     def test_default_exact_and_partial(self):
@@ -141,13 +144,14 @@ class RecipeTests(unittest.TestCase):
         recipe = {
             "uid": "R1", "name": "Muffins", "ingredients": "2 cups flour\n\n 1 egg ",
             "directions": "1. Mix.\n2. Bake.", "servings": "12", "rating": 5,
-            "categories": ["Baking"], "photo_hash": "abc", "hash": "def", "notes": "",
+            "categories": ["CAT-BAKE", "Holiday"], "photo_hash": "abc", "hash": "def", "notes": "",
             "in_trash": False, "cook_time": "25 min",
         }
         view = tasks.get_recipe(FakeClient(recipe=recipe), "R1")
         self.assertEqual(view["ingredients"], ["2 cups flour", "1 egg"])
         self.assertEqual(view["directions"], ["1. Mix.", "2. Bake."])
         self.assertEqual(view["cook_time"], "25 min")
+        self.assertEqual(view["categories"], ["Baking", "Holiday"])
         for absent in ("photo_hash", "hash", "notes", "in_trash"):
             self.assertNotIn(absent, view)
 

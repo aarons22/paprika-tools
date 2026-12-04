@@ -10,6 +10,11 @@ COOKBOOKS = [
     {"uid": "BOOK-BAKE", "name": "Baking", "is_default": False},
 ]
 
+CATEGORIES = [
+    {"uid": "CAT-DINNER", "name": "Dinner"},
+    {"uid": "CAT-SOUP", "name": "Soup"},
+]
+
 
 def recipe(uid, name, ingredients="", categories=(), cookbook_uid=None, rating=0, **extra):
     return {
@@ -37,6 +42,9 @@ class FakeClient:
 
     def list_cookbooks(self):
         return COOKBOOKS
+
+    def list_categories(self):
+        return CATEGORIES
 
     def list_grocery_lists(self):
         return [{"uid": "L1", "name": "My Grocery List", "is_default": True}]
@@ -139,9 +147,9 @@ class RecipeCacheTests(unittest.TestCase):
 class FindRecipesTests(unittest.TestCase):
     def setUp(self):
         self.client = FakeClient([
-            recipe("1", "Chicken Pot Pie", "2 cups chicken\n1 leek", ["Dinner"], rating=4),
-            recipe("2", "Lemon Chicken", "1 lb chicken\n2 lemons", ["Dinner"], rating=5, on_favorites=True),
-            recipe("3", "Leek and Potato Soup", "3 leeks\n4 potatoes", ["Soup"]),
+            recipe("1", "Chicken Pot Pie", "2 cups chicken\n1 leek", ["CAT-DINNER"], rating=4),
+            recipe("2", "Lemon Chicken", "1 lb chicken\n2 lemons", ["cat-dinner"], rating=5, on_favorites=True),
+            recipe("3", "Leek and Potato Soup", "3 leeks\n4 potatoes", ["CAT-SOUP"]),
             recipe("4", "Banana Bread", "3 bananas", ["Baking"], cookbook_uid="BOOK-BAKE", total_time="1 hr"),
             recipe("5", "Old Chicken Thing", "chicken", in_trash=True),
         ])
@@ -158,7 +166,10 @@ class FindRecipesTests(unittest.TestCase):
 
     def test_ingredient_category_cookbook_favorites(self):
         self.assertEqual([r["uid"] for r in self.find(ingredients=["leek", "potato"])["recipes"]], ["3"])
-        self.assertEqual({r["uid"] for r in self.find(category="dinner")["recipes"]}, {"1", "2"})
+        dinner = self.find(category="dinner")["recipes"]
+        self.assertEqual({r["uid"] for r in dinner}, {"1", "2"})
+        self.assertEqual({tuple(r["categories"]) for r in dinner}, {("Dinner",)})  # UIDs shown as names
+        self.assertEqual([r["uid"] for r in self.find(category="Baking")["recipes"]], ["4"])  # name fallback
         baking = self.find(cookbook="bak")["recipes"]
         self.assertEqual(baking, [{"uid": "4", "name": "Banana Bread", "cookbook": "Baking",
                                    "categories": ["Baking"], "total_time": "1 hr"}])

@@ -243,6 +243,20 @@ def _lines(text: Any) -> list[str]:
     return [line.strip() for line in str(text or "").splitlines() if line.strip()]
 
 
+def _category_lookup(client: PaprikaClient) -> dict[str, str]:
+    """Category UID (lowercased) -> name."""
+    return {
+        str(c.get("uid", "")).lower(): str(c.get("name"))
+        for c in client.list_categories()
+        if c.get("uid") and c.get("name")
+    }
+
+
+def _category_names(values: Any, lookup: dict[str, str]) -> list[str]:
+    """Recipes may reference categories by UID or by name; return names."""
+    return [lookup.get(str(v).lower(), str(v)) for v in values or []]
+
+
 def get_recipe(client: PaprikaClient, uid: str) -> dict[str, Any]:
     """Return a recipe as readable fields, dropping sync and photo plumbing."""
     recipe = client.get_recipe(uid)
@@ -253,7 +267,7 @@ def get_recipe(client: PaprikaClient, uid: str) -> dict[str, Any]:
     if recipe.get("rating"):
         view["rating"] = recipe["rating"]
     if recipe.get("categories"):
-        view["categories"] = recipe["categories"]
+        view["categories"] = _category_names(recipe["categories"], _category_lookup(client))
     view["ingredients"] = _lines(recipe.get("ingredients"))
     view["directions"] = _lines(recipe.get("directions"))
     if recipe.get("in_trash"):
@@ -309,6 +323,7 @@ def find_recipes(
     words = [w for w in (query or "").casefold().split() if w]
     needed = [i.strip().casefold() for i in (ingredients or []) if i.strip()]
     wanted_category = category.strip().casefold() if category else None
+    categories = _category_lookup(client)
 
     matches = []
     for recipe in refreshed.recipes:
@@ -319,7 +334,9 @@ def find_recipes(
             continue
         if needed and not all(i in recipe.get("_ingredients", "") for i in needed):
             continue
-        if wanted_category and wanted_category not in {str(c).casefold() for c in recipe.get("categories") or []}:
+        if wanted_category and wanted_category not in {
+            c.casefold() for c in _category_names(recipe.get("categories"), categories)
+        }:
             continue
         if wanted_book and _recipe_cookbook_uid(recipe, default_uid) != wanted_book:
             continue
@@ -342,7 +359,7 @@ def find_recipes(
         if book:
             view["cookbook"] = book
         if recipe.get("categories"):
-            view["categories"] = recipe["categories"]
+            view["categories"] = _category_names(recipe["categories"], categories)
         if recipe.get("rating"):
             view["rating"] = recipe["rating"]
         if recipe.get("total_time"):
