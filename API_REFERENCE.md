@@ -55,7 +55,13 @@ to the underlying API. Meal-plan writes are intentionally not exposed.
 - `get_sync_status`, `list_recipes`, `list_cookbook_recipes`, `get_recipe`, `list_cookbooks`, `list_categories(cookbook_uid?)`, `list_pantry_locations`, `list_pantry_items`, `list_saved_searches`, `list_grocery_lists`, `list_grocery_items`, `list_meal_plans`, `list_menus`, `list_menu_items`
 
 **Remote server (`paprika_mcp/remote.py`):**
-- Hosted variant for claude.ai connectors. It exposes only `get_sync_status` for now.
+- Hosted variant for claude.ai connectors. Its tools are task-shaped (implemented in `paprika_mcp/tasks.py`) rather than one per endpoint:
+  - `get_week_plan(start_date?, days=7)`: meals grouped by day in breakfast/lunch/dinner/snack order, with empty days and soft-deleted meals left out. `start_date` defaults to the server's UTC date, so callers should pass the user's local date. Unknown numeric meal types show as `Other`.
+  - `get_recipe(uid)`: a readable view. `ingredients` and `directions` are split into lists, and hashes, photo fields and empty fields are dropped.
+  - `list_grocery_items(list_name?, include_checked=false)`: items grouped by aisle (`Other` when no aisle is assigned).
+  - `add_grocery_items(items, list_name?)`: one batched POST. Items whose name is already on the list unchecked are skipped, `ingredient` is the lowercased name, and `aisle` is left empty for Paprika to assign.
+  - `check_off_grocery_items(names, list_name?, checked=true)`: re-POSTs the full records with `purchased` flipped (checking off is Paprika's soft delete). Matching is case-insensitive on the whole name, and every matching item is updated.
+  - List names resolve case-insensitively: an exact match first, then a unique partial match. Omitting the name uses the default list. An unknown or ambiguous name returns the available list names.
 - Auth is per user. The server is its own OAuth 2.1 authorization server: dynamic client registration, PKCE, and a `/login` page that calls `POST /v1/account/login/` and discards the password. The resulting Paprika token is sealed into the access and refresh tokens. No credentials or tokens are stored server-side.
 - A rejected Paprika token surfaces as "reconnect the Paprika connector" instead of re-authenticating.
 - `/login` attempts are rate limited in memory with 15-minute sliding windows: 10 per client IP, 5 failed attempts per email, and 120 overall. A blocked attempt returns HTTP 429 and never reaches Paprika.

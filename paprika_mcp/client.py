@@ -307,3 +307,14 @@ class PaprikaClient:
             "list_uid": list_uid,
         }
         return self._post_gzip_array("/v2/sync/groceries/", [item])
+
+    def save_grocery_items(self, items: list[dict]) -> dict:
+        """Create or update grocery items in one request.
+
+        Each dict must be a complete grocery record (Paprika replaces the whole
+        item), so updates should start from the record returned by
+        ``list_grocery_items``.
+        """
+        if not items:
+            return {"result": True}
+        return self._post_gzip_array("/v2/sync/groceries/", items)
