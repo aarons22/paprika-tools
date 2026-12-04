@@ -21,7 +21,6 @@ call. So:
 
 from __future__ import annotations
 
-import hashlib
 import logging
 import threading
 import time
@@ -76,10 +75,6 @@ class _UserIndex:
 class RefreshResult:
     recipes: list[dict]
     pending: int  # recipes known to exist but not indexed yet
-
-
-def cache_key(paprika_token: str) -> str:
-    return hashlib.sha256(paprika_token.encode()).hexdigest()
 
 
 def _summarize(recipe: dict, stub_hash: str | None) -> dict:

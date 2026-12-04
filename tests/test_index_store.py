@@ -24,15 +24,14 @@ class CipherTests(unittest.TestCase):
         self.assertNotEqual(account_id(SECRET, "me@example.com"), account_id("t" * 40, "me@example.com"))
         self.assertNotIn("example", account_id(SECRET, "me@example.com"))
 
-    def test_workflow_format_reads_legacy_checkpoint(self):
-        old = _Cipher(SECRET).encrypt("acct-a", RECIPES)
-        upgraded = _Cipher("i" * 40, legacy_secret=SECRET, workflow_format=True)
-        self.assertEqual(upgraded.decrypt("acct-a", old), RECIPES)
-        blob = upgraded.encrypt("acct-a", RECIPES)
+    def test_workflow_format_round_trip(self):
+        cipher = _Cipher("i" * 40, workflow_format=True)
+        blob = cipher.encrypt("acct-a", RECIPES)
         self.assertTrue(blob.startswith(b"RIX2"))
         self.assertNotIn(b"Stew", blob)
-        self.assertEqual(upgraded.decrypt("acct-a", blob), RECIPES)
-        self.assertIsNone(upgraded.decrypt("acct-b", blob))
+        self.assertEqual(cipher.decrypt("acct-a", blob), RECIPES)
+        self.assertIsNone(cipher.decrypt("acct-b", blob))
+        self.assertIsNone(cipher.decrypt("acct-a", _Cipher("i" * 40).encrypt("acct-a", RECIPES)))
 
 
 class MemoryStoreTests(unittest.TestCase):

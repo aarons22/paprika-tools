@@ -70,7 +70,6 @@ REFRESH_TOKEN_TTL_SECONDS = 365 * 24 * 60 * 60
 
 PAPRIKA_TOKEN_CLAIM = "paprika_token"
 # HMAC of the Paprika email under the server secret; keys the stored recipe index.
-# Absent from tokens issued before it was added, until the user reconnects.
 ACCOUNT_CLAIM = "paprika_account"
 
 # Sign-in attempt limits (sliding windows). Kept in memory, so they reset when an
@@ -309,7 +308,7 @@ class PaprikaOAuthProvider(OAuthProvider):
         if opened is None:
             return None
         data, exp = opened
-        if data["client_id"] != client.client_id:
+        if data["client_id"] != client.client_id or not data.get("account"):
             return None
         return AuthorizationCode(
             code=authorization_code,
@@ -338,7 +337,7 @@ class PaprikaOAuthProvider(OAuthProvider):
             client_id=data["client_id"],
             scopes=authorization_code.scopes,
             paprika_token=data["paprika_token"],
-            account=data.get("account"),
+            account=data["account"],
             resource=data.get("resource"),
         )
 
@@ -351,7 +350,7 @@ class PaprikaOAuthProvider(OAuthProvider):
         if opened is None:
             return None
         data, exp = opened
-        if data["client_id"] != client.client_id:
+        if data["client_id"] != client.client_id or not data.get("account"):
             return None
         return RefreshToken(
             token=refresh_token,
@@ -377,7 +376,7 @@ class PaprikaOAuthProvider(OAuthProvider):
             client_id=data["client_id"],
             scopes=scopes or data["scopes"],
             paprika_token=data["paprika_token"],
-            account=data.get("account"),
+            account=data["account"],
             resource=data.get("resource"),
         )
 
@@ -388,13 +387,15 @@ class PaprikaOAuthProvider(OAuthProvider):
         if opened is None:
             return None
         data, exp = opened
+        if not data.get("account"):
+            return None
         return AccessToken(
             token=token,
             client_id=data["client_id"],
             scopes=data["scopes"],
             expires_at=exp,
             resource=data.get("resource"),
-            claims={PAPRIKA_TOKEN_CLAIM: data["paprika_token"], ACCOUNT_CLAIM: data.get("account")},
+            claims={PAPRIKA_TOKEN_CLAIM: data["paprika_token"], ACCOUNT_CLAIM: data["account"]},
         )
 
     async def revoke_token(self, token: AccessToken | RefreshToken) -> None:
@@ -407,7 +408,7 @@ class PaprikaOAuthProvider(OAuthProvider):
         client_id: str,
         scopes: list[str],
         paprika_token: str,
-        account: str | None,
+        account: str,
         resource: str | None,
     ) -> OAuthToken:
         payload = {

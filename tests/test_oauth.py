@@ -317,6 +317,16 @@ class StorageConsentTests(unittest.TestCase):
         access = asyncio.run(self.provider.load_access_token(tokens.access_token))
         self.assertEqual(access.claims[ACCOUNT_CLAIM], "ACCT")
 
+    def test_tokens_without_account_are_rejected(self):
+        import asyncio
+
+        payload = {"client_id": "c", "scopes": [], "paprika_token": "TOK", "resource": None}
+        access = self.provider._sealer.seal("access", payload, ttl=60)
+        self.assertIsNone(asyncio.run(self.provider.load_access_token(access)))
+        refresh = self.provider._sealer.seal("refresh", payload, ttl=60)
+        client = type("Client", (), {"client_id": "c"})()
+        self.assertIsNone(asyncio.run(self.provider.load_refresh_token(client, refresh)))
+
     def test_no_storage_means_no_consent_box(self):
         plain = PaprikaOAuthProvider(base_url=BASE_URL, secret=SECRET)
         app = __import__("starlette.applications", fromlist=["Starlette"]).Starlette(routes=plain.get_routes())

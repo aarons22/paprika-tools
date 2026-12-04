@@ -9,20 +9,16 @@ import json
 import os
 import time
 
-import anyio
 import httpx
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from .index_store import IndexStore
-
 
 class IndexDispatcher:
-    def __init__(self, *, url: str, secret: str, store: IndexStore) -> None:
+    def __init__(self, *, url: str, secret: str) -> None:
         if not url.startswith("https://"):
             raise ValueError("PAPRIKA_MCP_INDEX_WORKER_URL must use HTTPS")
         self._url = url.rstrip("/")
         self._secret = secret
-        self._store = store
 
     def _seal_token(self, account: str, token: str) -> str:
         key = hashlib.sha256(f"recipe-token-v1:{self._secret}".encode()).digest()
@@ -42,10 +38,6 @@ class IndexDispatcher:
             response.raise_for_status()
 
     async def start(self, account: str, token: str) -> None:
-        # Convert a pre-Workflow Fernet checkpoint before the Worker reads it.
-        stored = await anyio.to_thread.run_sync(self._store.load, account)
-        if stored is not None:
-            await anyio.to_thread.run_sync(self._store.save, account, stored)
         await self._post("/start", {"account": account, "token": self._seal_token(account, token)})
 
     async def delete(self, account: str) -> None:

@@ -10,7 +10,6 @@ import httpx
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from paprika_mcp.index_dispatch import IndexDispatcher
-from paprika_mcp.index_store import MemoryIndexStore
 
 
 class IndexDispatcherTests(unittest.TestCase):
@@ -34,7 +33,7 @@ class IndexDispatcherTests(unittest.TestCase):
             return httpx.Response(200, json={"queued": True})
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
-        dispatcher = IndexDispatcher(url="https://index.example", secret=secret, store=MemoryIndexStore(secret))
+        dispatcher = IndexDispatcher(url="https://index.example", secret=secret)
         with patch("paprika_mcp.index_dispatch.httpx.AsyncClient", return_value=client):
             asyncio.run(dispatcher.start(account, "PAPRIKA-TOKEN"))
         self.assertEqual(seen, ["PAPRIKA-TOKEN"])

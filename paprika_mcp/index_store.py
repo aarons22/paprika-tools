@@ -4,9 +4,10 @@ The hosted server keeps each user's recipe index (recipe summaries plus
 ingredient text) in Cloudflare KV, so a restart doesn't mean refetching every
 recipe from Paprika at its ~1 request/second limit.
 
-- Current values are JSON encrypted with AES-GCM; legacy zlib/Fernet values
-  remain readable for migration. Each account gets its own key, derived from
-  the index secret and an account ID. The account ID is
+- With the durable index Worker, values are JSON encrypted with AES-GCM under
+  the index secret, the format the Worker reads and writes. Without it, values
+  are zlib-compressed JSON encrypted with Fernet. Each account gets its own key,
+  derived from the secret and an account ID. The account ID is
   an HMAC of the Paprika email under the server secret, so neither the KV key
   names nor the values reveal who a user is, and data in KV alone can't be
   decrypted.
@@ -51,14 +52,13 @@ class IndexStore(Protocol):
 
 
 class _Cipher:
-    def __init__(self, secret: str, *, legacy_secret: str | None = None, workflow_format: bool = False) -> None:
+    def __init__(self, secret: str, *, workflow_format: bool = False) -> None:
         self._root = hashlib.sha256(f"recipe-index:{secret}".encode()).digest()
-        self._legacy_root = hashlib.sha256(f"recipe-index:{legacy_secret or secret}".encode()).digest()
         self._secret = secret
         self._workflow_format = workflow_format
 
-    def _fernet(self, account: str, *, legacy: bool = False) -> Fernet:
-        key = hmac.new(self._legacy_root if legacy else self._root, account.encode(), hashlib.sha256).digest()
+    def _fernet(self, account: str) -> Fernet:
+        key = hmac.new(self._root, account.encode(), hashlib.sha256).digest()
         return Fernet(base64.urlsafe_b64encode(key))
 
     def _aes_key(self, account: str) -> bytes:
@@ -74,12 +74,14 @@ class _Cipher:
 
     def decrypt(self, account: str, blob: bytes) -> dict[str, dict] | None:
         try:
-            if blob.startswith(WORKFLOW_PREFIX):
+            if self._workflow_format:
+                if not blob.startswith(WORKFLOW_PREFIX):
+                    return None
                 nonce = blob[len(WORKFLOW_PREFIX):len(WORKFLOW_PREFIX) + 12]
                 raw = AESGCM(self._aes_key(account)).decrypt(nonce, blob[len(WORKFLOW_PREFIX) + 12:], account.encode())
                 version = WORKFLOW_FORMAT_VERSION
             else:
-                raw = zlib.decompress(self._fernet(account, legacy=True).decrypt(blob))
+                raw = zlib.decompress(self._fernet(account).decrypt(blob))
                 version = FORMAT_VERSION
             body: dict[str, Any] = json.loads(raw)
         except (InvalidToken, InvalidTag, ValueError, UnicodeError, zlib.error):
@@ -122,12 +124,11 @@ class CloudflareKVIndexStore:
         cf_account_id: str,
         namespace_id: str,
         api_token: str,
-        legacy_secret: str | None = None,
         workflow_format: bool = False,
         ttl_seconds: int = INDEX_TTL_SECONDS,
         http: httpx.Client | None = None,
     ) -> None:
-        self._cipher = _Cipher(secret, legacy_secret=legacy_secret, workflow_format=workflow_format)
+        self._cipher = _Cipher(secret, workflow_format=workflow_format)
         self._cf_account = cf_account_id
         self._namespace = namespace_id
         self._ttl = ttl_seconds

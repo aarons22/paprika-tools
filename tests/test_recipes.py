@@ -5,7 +5,7 @@ import unittest
 from paprika_mcp import tasks
 from paprika_mcp.client import PaprikaAuthError
 from paprika_mcp.index_store import MemoryIndexStore
-from paprika_mcp.recipe_cache import RecipeCache, cache_key
+from paprika_mcp.recipe_cache import RecipeCache
 from paprika_mcp.tasks import NotFoundError, parse_ingredient_line
 
 COOKBOOKS = [
@@ -281,11 +281,6 @@ class RecipeCacheTests(unittest.TestCase):
         self.assertEqual([r["uid"] for r in cache.refresh(client, "k").recipes], ["A"])
         with self.assertRaises(RuntimeError):  # nothing to fall back on
             make_cache().refresh(client, "other")
-
-    def test_cache_key_hides_token(self):
-        key = cache_key("secret-token")
-        self.assertNotIn("secret", key)
-        self.assertEqual(len(key), 64)
 
 
 class FindRecipesTests(unittest.TestCase):

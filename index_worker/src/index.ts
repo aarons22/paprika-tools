@@ -95,7 +95,7 @@ async function tokenFor(env: Env, account: string): Promise<string> {
 async function decodeIndex(env: Env, account: string, blob: ArrayBuffer | null): Promise<Index> {
   if (!blob) return {};
   const bytes = new Uint8Array(blob);
-  if (decoder.decode(bytes.slice(0, 4)) !== "RIX2") return {}; // OAuth migrates legacy checkpoints.
+  if (decoder.decode(bytes.slice(0, 4)) !== "RIX2") return {};
   const key = await aesKey(env.INDEX_SECRET, "recipe-index-v2", account);
   const plain = await crypto.subtle.decrypt(
     { name: "AES-GCM", iv: bytes.slice(4, 16), additionalData: encoder.encode(account) },

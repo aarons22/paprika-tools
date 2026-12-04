@@ -30,7 +30,7 @@ from .client import PaprikaClient
 from .index_dispatch import IndexDispatcher
 from .index_store import INDEX_TTL_SECONDS, CloudflareKVIndexStore
 from .oauth import ACCOUNT_CLAIM, PAPRIKA_TOKEN_CLAIM, PaprikaOAuthProvider
-from .recipe_cache import RecipeCache, cache_key
+from .recipe_cache import RecipeCache
 
 logging.getLogger("paprika_mcp").setLevel(logging.INFO)
 
@@ -46,15 +46,14 @@ if _index_secret and len(_index_secret) < 32:
     raise RuntimeError("PAPRIKA_MCP_INDEX_SECRET must be at least 32 characters.")
 index_store = (
     CloudflareKVIndexStore(
-        secret=_index_secret or _secret, legacy_secret=_secret,
-        workflow_format=bool(_index_secret),
+        secret=_index_secret or _secret, workflow_format=bool(_index_secret),
         cf_account_id=_kv[0], namespace_id=_kv[1], api_token=_kv[2],
     )
     if all(_kv)
     else None
 )
 index_dispatcher = (
-    IndexDispatcher(url=_index_worker_url, secret=_index_secret, store=index_store)
+    IndexDispatcher(url=_index_worker_url, secret=_index_secret)
     if _index_secret and _index_worker_url and index_store else None
 )
 
@@ -108,10 +107,13 @@ def _client() -> PaprikaClient:
     return PaprikaClient(token=_paprika_token())
 
 
-def _account() -> str | None:
-    """Account ID for the stored index; None for tokens issued before it existed."""
+def _account() -> str:
+    """Account ID that keys the user's stored index."""
     access_token = get_access_token()
-    return (access_token.claims or {}).get(ACCOUNT_CLAIM) if access_token else None
+    account = (access_token.claims or {}).get(ACCOUNT_CLAIM) if access_token else None
+    if not account:
+        raise RuntimeError("Not signed in to Paprika; reconnect the Paprika connector.")
+    return account
 
 
 READ_ONLY = {"readOnlyHint": True, "openWorldHint": True}
@@ -180,10 +182,9 @@ def find_recipes(
         favorites_only: Only recipes marked as favorites.
         limit: Maximum results, 1-50 (default 20).
     """
-    token = _paprika_token()
     account = _account()
     return tasks.find_recipes(
-        PaprikaClient(token=token), recipe_cache, account or cache_key(token),
+        _client(), recipe_cache, account,
         query=query, ingredients=ingredients, category=category,
         cookbook=cookbook, favorites_only=favorites_only, limit=limit, account=account,
     )
@@ -201,13 +202,12 @@ async def delete_my_stored_data() -> dict:
     to stop that, remove the connector instead. Nothing in the user's Paprika
     account changes.
     """
-    token = _paprika_token()
     account = _account()
-    if index_dispatcher and account:
+    if index_dispatcher:
         await index_dispatcher.delete(account)
-    recipe_cache.forget(account or cache_key(token), account)
-    stored = "the encrypted index in storage and " if index_store is not None and account else ""
-    if index_dispatcher and account:
+    recipe_cache.forget(account, account)
+    stored = "the encrypted index in storage and " if index_store is not None else ""
+    if index_dispatcher:
         stored = "the encrypted index and stored Paprika token, stopped daily sync, and deleted "
     return {"deleted": f"Deleted {stored}the in-memory index. Your Paprika account is unchanged."}
 
