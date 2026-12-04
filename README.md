@@ -211,12 +211,12 @@ Set all three KV variables or none. Set both index Worker variables together, an
 
 The Worker source and Cloudflare CLI configuration are in `index_worker/`. It binds to the same KV namespace as the MCP server (change the namespace ID in `cloudflare.config.ts` for your own account) and provisions an R2 staging bucket.
 
-Deploy it with Workers Builds, so every push to `main` that touches `index_worker/` redeploys it:
-1. In the Cloudflare dashboard, go to Workers & Pages → Create → Import a repository, and pick this repo.
-2. Set **Root directory** to `index_worker`, **Build command** to `npm ci`, and **Deploy command** to `npx cf deploy`. Set the production branch to `main`, set build watch paths to `index_worker/*`, and turn off builds for non-production branches (previews would share the production KV namespace).
-3. After the first deploy, add the runtime secret `INDEX_SECRET` under the Worker's **Settings → Variables & Secrets**, with the same value as `PAPRIKA_MCP_INDEX_SECRET`. Later deploys keep it.
+Deploy it with Workers Builds, so every push to `main` that touches `index_worker/` redeploys it. The build settings live in `index_worker/scripts/configure-builds.sh`, not the dashboard:
+1. Connect the repo once: in the Cloudflare dashboard, Workers & Pages → Create → Import a repository, pick this repo, and name the Worker `paprika-index-worker`.
+2. In `index_worker/`, run `npx cf auth login`, then `npm run configure-builds`. It sets the branch, root directory, build and deploy commands and watch paths, and turns off previews (they would share the production KV namespace). Re-run it after changing the script, or if the settings are edited in the dashboard.
+3. Set the runtime secret: `npx cf workers secrets put INDEX_SECRET`, with the same value as `PAPRIKA_MCP_INDEX_SECRET`. Deploys keep it.
 
-To deploy by hand instead, run `npm ci` and `npm run deploy` in `index_worker/` with a Cloudflare CLI login for the intended account.
+To deploy by hand instead, run `npm ci` and `npm run deploy` in `index_worker/`.
 
 Then set `PAPRIKA_MCP_INDEX_WORKER_URL` to the Worker's URL and redeploy the MCP server. The Worker endpoint accepts only signed requests from the MCP server. Its daily 03:00 UTC trigger checks active accounts and cleans abandoned staging state.
 

@@ -5,7 +5,8 @@
   "scripts": {
     "check": "tsc --noEmit",
     "build": "cf build",
-    "deploy": "cf deploy"
+    "deploy": "cf deploy --force",
+    "configure-builds": "./scripts/configure-builds.sh"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^2.0.0-rc.9",
