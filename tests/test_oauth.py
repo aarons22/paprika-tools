@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlparse
 
 from starlette.testclient import TestClient
 
-from paprika_mcp.oauth import TokenSealer
+from paprika_mcp.oauth import LoginRateLimiter, TokenSealer
 
 SECRET = "x" * 48
 BASE_URL = "http://localhost"
@@ -38,6 +38,33 @@ class TokenSealerTests(unittest.TestCase):
     def test_requires_long_secret(self):
         with self.assertRaises(ValueError):
             TokenSealer("short")
+
+
+class LoginRateLimiterTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 0.0
+        self.limiter = LoginRateLimiter(
+            window=60, per_ip=3, per_email=2, global_limit=5, clock=lambda: self.now
+        )
+
+    def test_per_ip_limit_and_window_expiry(self):
+        for _ in range(3):
+            self.assertTrue(self.limiter.allow_attempt("1.1.1.1", f"{_}@x.com"))
+        self.assertFalse(self.limiter.allow_attempt("1.1.1.1", "new@x.com"))
+        self.assertTrue(self.limiter.allow_attempt("2.2.2.2", "new@x.com"))
+        self.now = 61
+        self.assertTrue(self.limiter.allow_attempt("1.1.1.1", "new@x.com"))
+
+    def test_per_email_failures_across_ips(self):
+        self.limiter.record_failure("Victim@x.com")
+        self.limiter.record_failure("victim@x.com")
+        self.assertFalse(self.limiter.allow_attempt("9.9.9.9", "VICTIM@x.com"))
+        self.assertTrue(self.limiter.allow_attempt("9.9.9.9", "other@x.com"))
+
+    def test_global_limit_despite_rotating_ips(self):
+        for i in range(5):
+            self.assertTrue(self.limiter.allow_attempt(f"10.0.0.{i}", f"{i}@x.com"))
+        self.assertFalse(self.limiter.allow_attempt("10.0.0.99", "z@x.com"))
 
 
 def _pkce():
@@ -201,6 +228,35 @@ class RemoteOAuthFlowTests(unittest.TestCase):
         self.assertIn("didn&#x27;t accept", resp.text)
         self.assertNotIn('value="bad"', resp.text)  # password is never echoed back
 
+
+    def test_login_is_rate_limited(self):
+        import httpx
+
+        app = self.remote.mcp.http_app()
+        txn = self.remote.auth._sealer.seal(
+            "txn",
+            {
+                "client_id": "c",
+                "redirect_uri": REDIRECT_URI,
+                "redirect_uri_provided_explicitly": True,
+                "state": None,
+                "code_challenge": "x",
+                "scopes": [],
+                "resource": None,
+            },
+            ttl=60,
+        )
+        err = httpx.HTTPStatusError("nope", request=httpx.Request("POST", "http://x"), response=httpx.Response(401))
+        self.remote.auth._login_limiter = LoginRateLimiter(per_ip=100, per_email=2, global_limit=100)
+        with TestClient(app, base_url=BASE_URL, follow_redirects=False) as client:
+            with patch("paprika_mcp.oauth.PaprikaClient.login", side_effect=err) as login:
+                codes = [
+                    client.post("/login", data={"txn": txn, "email": "a@b.c", "password": "bad"}).status_code
+                    for _ in range(3)
+                ]
+        self.assertEqual(codes, [400, 400, 429])
+        self.assertEqual(login.call_count, 2)  # the blocked attempt never reaches Paprika
+        self.remote.auth._login_limiter = LoginRateLimiter()
 
 if __name__ == "__main__":
     unittest.main()

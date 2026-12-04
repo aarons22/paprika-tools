@@ -16,6 +16,9 @@ authorization code, access and refresh tokens) is a Fernet blob sealed with a si
 server key, ``PAPRIKA_MCP_SECRET``. That suits FastMCP Cloud, where instances
 restart and in-memory state is lost.
 
+Sign-in attempts are rate limited (per client IP, per email, and globally) so
+``/login`` can't be used to test stolen Paprika passwords in bulk.
+
 Accepted limitations of the stateless design (fine for a personal server):
 - An authorization code can be replayed until it expires (5 minutes). PKCE means a
   replay also needs the original code_verifier.
@@ -30,7 +33,8 @@ import html
 import json
 import time
 import zlib
-from typing import Any
+from collections import deque
+from typing import Any, Callable
 
 import anyio
 import httpx
@@ -64,6 +68,80 @@ ACCESS_TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60
 REFRESH_TOKEN_TTL_SECONDS = 365 * 24 * 60 * 60
 
 PAPRIKA_TOKEN_CLAIM = "paprika_token"
+
+# Sign-in attempt limits (sliding windows). Kept in memory, so they reset when an
+# instance restarts; good enough to stop bulk credential testing.
+LOGIN_LIMIT_WINDOW_SECONDS = 15 * 60
+LOGIN_LIMIT_PER_IP = 10          # attempts per IP per window
+LOGIN_LIMIT_PER_EMAIL = 5        # failed attempts per email per window
+LOGIN_LIMIT_GLOBAL = 120         # attempts across all callers per window
+
+
+class LoginRateLimiter:
+    """Sliding-window counters for sign-in attempts.
+
+    ``X-Forwarded-For`` can be spoofed, so the per-IP cap alone isn't enough;
+    the global cap bounds total traffic to Paprika regardless of the claimed IP,
+    and the per-email cap stops guessing one account's password.
+    """
+
+    def __init__(
+        self,
+        *,
+        window: float = LOGIN_LIMIT_WINDOW_SECONDS,
+        per_ip: int = LOGIN_LIMIT_PER_IP,
+        per_email: int = LOGIN_LIMIT_PER_EMAIL,
+        global_limit: int = LOGIN_LIMIT_GLOBAL,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._window = window
+        self._per_ip = per_ip
+        self._per_email = per_email
+        self._global_limit = global_limit
+        self._clock = clock
+        self._ip_hits: dict[str, deque[float]] = {}
+        self._email_failures: dict[str, deque[float]] = {}
+        self._global_hits: deque[float] = deque()
+
+    def _prune(self, hits: deque[float], now: float) -> deque[float]:
+        while hits and hits[0] <= now - self._window:
+            hits.popleft()
+        return hits
+
+    def _bucket(self, table: dict[str, deque[float]], key: str, now: float) -> deque[float]:
+        hits = self._prune(table.setdefault(key, deque()), now)
+        if len(table) > 10_000:  # bound memory: drop keys with no recent activity
+            for stale in [k for k, v in table.items() if not self._prune(v, now)]:
+                del table[stale]
+            hits = table.setdefault(key, hits)
+        return hits
+
+    def allow_attempt(self, ip: str, email: str) -> bool:
+        """Record an attempt and return False if any limit is already reached."""
+        now = self._clock()
+        ip_hits = self._bucket(self._ip_hits, ip, now)
+        email_failures = self._bucket(self._email_failures, email.lower(), now)
+        self._prune(self._global_hits, now)
+        if (
+            len(ip_hits) >= self._per_ip
+            or len(email_failures) >= self._per_email
+            or len(self._global_hits) >= self._global_limit
+        ):
+            return False
+        ip_hits.append(now)
+        self._global_hits.append(now)
+        return True
+
+    def record_failure(self, email: str) -> None:
+        now = self._clock()
+        self._bucket(self._email_failures, email.lower(), now).append(now)
+
+
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
 
 
 class TokenSealer:
@@ -104,6 +182,7 @@ class PaprikaOAuthProvider(OAuthProvider):
             client_registration_options=ClientRegistrationOptions(enabled=True),
         )
         self._sealer = TokenSealer(secret)
+        self._login_limiter = LoginRateLimiter()
 
     # --- Client registration (client_id *is* the sealed client metadata) ---
 
@@ -170,10 +249,19 @@ class PaprikaOAuthProvider(OAuthProvider):
         if not email or not password:
             return _login_page(txn, email=email, error="Enter your Paprika email and password.")
 
+        if not self._login_limiter.allow_attempt(_client_ip(request), email):
+            return _login_page(
+                txn,
+                email=email,
+                error="Too many sign-in attempts. Wait a few minutes and try again.",
+                status_code=429,
+            )
+
         try:
             paprika_token = await anyio.to_thread.run_sync(PaprikaClient.login, email, password)
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code in (400, 401, 403):
+                self._login_limiter.record_failure(email)
                 return _login_page(txn, email=email, error="Paprika didn't accept that email and password.")
             return _login_page(txn, email=email, error="Paprika sign-in failed. Try again in a moment.")
         except (httpx.HTTPError, KeyError, ValueError):
@@ -339,7 +427,9 @@ _PAGE = """<!DOCTYPE html>
 </html>"""
 
 
-def _login_page(txn: str, *, email: str = "", error: str | None = None) -> HTMLResponse:
+def _login_page(
+    txn: str, *, email: str = "", error: str | None = None, status_code: int | None = None
+) -> HTMLResponse:
     error_html = f'<p class="error">{html.escape(error)}</p>' if error else ""
     body = f"""
 <h1>Connect your Paprika account</h1>
@@ -353,7 +443,9 @@ def _login_page(txn: str, *, email: str = "", error: str | None = None) -> HTMLR
   <input id="password" name="password" type="password" autocomplete="current-password" required>
   <button type="submit">Connect</button>
 </form>"""
-    return HTMLResponse(_PAGE.format(body=body), status_code=400 if error else 200)
+    if status_code is None:
+        status_code = 400 if error else 200
+    return HTMLResponse(_PAGE.format(body=body), status_code=status_code)
 
 
 def _error_page(message: str) -> HTMLResponse:

@@ -58,6 +58,7 @@ to the underlying API. Meal-plan writes are intentionally not exposed.
 - Hosted variant for claude.ai connectors. It exposes only `get_sync_status` for now.
 - Auth is per user. The server is its own OAuth 2.1 authorization server: dynamic client registration, PKCE, and a `/login` page that calls `POST /v1/account/login/` and discards the password. The resulting Paprika token is sealed into the access and refresh tokens. No credentials or tokens are stored server-side.
 - A rejected Paprika token surfaces as "reconnect the Paprika connector" instead of re-authenticating.
+- `/login` attempts are rate limited in memory with 15-minute sliding windows: 10 per client IP, 5 failed attempts per email, and 120 overall. A blocked attempt returns HTTP 429 and never reaches Paprika.
 
 **CLI update helper:**
 - `paprika-mcp update` pulls the latest git changes, reinstalls the package, and restarts the LaunchAgent if installed.

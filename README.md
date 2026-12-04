@@ -161,6 +161,20 @@ $HOME/.local/bin/paprika-mcp --help
 
 **No Paprika credentials are stored on the server.** On connect, claude.ai opens a sign-in page that the server itself serves. You enter your Paprika email and password, the server exchanges them for a Paprika token and discards the password, and the token travels sealed (encrypted) inside the OAuth access token claude.ai holds. Nothing is persisted server-side. Every OAuth artifact is sealed with one server key, so rotating `PAPRIKA_MCP_SECRET` revokes all connections.
 
+Sign-in attempts are rate limited (per IP, per email, and overall), so the login page can't be used to test stolen Paprika passwords in bulk.
+
+#### Use the hosted instance (no setup)
+
+If you don't want to host your own, you're welcome to use mine. In claude.ai: Settings → Connectors → Add custom connector, set the URL to **`https://paprika-mcp.fastmcp.app/mcp`**, name it something like "Unofficial Paprika MCP", then Connect and sign in with your Paprika account.
+
+Before you do, understand what you're trusting:
+- **Your password passes through my server.** It's sent once to Paprika to get a token and is never stored or logged by this code. Still, you're trusting that the deployed server runs this repository's code. If that isn't acceptable, host your own (below). It takes a few minutes.
+- **The hosting platform logs MCP requests.** FastMCP Cloud / Horizon keeps request and response logs for tool calls, so as the operator I can see the results of the tools you run. The sign-in page itself isn't an MCP request.
+- **Best effort, unofficial.** This isn't affiliated with or endorsed by Paprika. It uses Paprika's undocumented API, which can change or break at any time, and the hosted instance comes with no uptime or support guarantees.
+- **Disconnecting.** Remove the connector in claude.ai to stop using it, and claude.ai discards its copy of your token. The server can't revoke an individual user's tokens, only everyone's at once by rotating its key.
+
+#### Host your own
+
 Environment variables:
 
 | Variable | Value |
