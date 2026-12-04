@@ -14,8 +14,8 @@ call. So:
   after ``fetch_timeout`` seconds, waits ``stall_backoff`` seconds, and is
   retried later.
 - With an ``IndexStore`` and an account ID, the index is loaded from storage on
-  first use and saved every ``checkpoint_every`` recipes and when indexing
-  finishes. A restarted server then fetches only what changed.
+  first use. The first few recipes in each worker run are saved immediately;
+  later saves are batched. A restarted server then fetches only what changed.
 - Users are kept in memory, least recently used evicted past ``max_users``.
 """
 
@@ -41,7 +41,8 @@ FETCH_INTERVAL_SECONDS = 1.5  # under Paprika's ~1/s, leaving room for the user'
 STUB_LIST_TIMEOUT_SECONDS = 10.0
 FETCH_TIMEOUT_SECONDS = 8.0
 STALL_BACKOFF_SECONDS = 15.0
-CHECKPOINT_EVERY = 100
+CHECKPOINT_EVERY = 25
+EARLY_CHECKPOINTS = 10
 MAX_ATTEMPTS = 5
 MAX_USERS = 50
 TOUCH_EVERY_SECONDS = 24 * 3600  # re-save an unchanged index so its storage expiry tracks last use
@@ -218,6 +219,7 @@ class RecipeCache:
 
     def _run(self, index: _UserIndex) -> None:
         unsaved = 0
+        fetched_in_run = 0
         try:
             while not index.stopped:
                 with index.lock:
@@ -255,9 +257,10 @@ class RecipeCache:
                     if uid in index.stub_hashes:  # skip recipes deleted meanwhile
                         index.recipes[uid] = _summarize(recipe, stub_hash)
                         unsaved += 1
-                if unsaved >= self._checkpoint_every:
-                    self._save(index)
-                    unsaved = 0
+                        fetched_in_run += 1
+                if unsaved and (fetched_in_run <= EARLY_CHECKPOINTS or unsaved >= self._checkpoint_every):
+                    if self._save(index):
+                        unsaved = 0
                 self._sleep(max(0.0, self._interval - (self._clock() - started)))
         finally:
             if unsaved:
@@ -280,14 +283,16 @@ class RecipeCache:
             logger.warning("recipe index %s: load failed (%s)", self._label(index), type(exc).__name__)
             return None
 
-    def _save(self, index: _UserIndex) -> None:
+    def _save(self, index: _UserIndex) -> bool:
         if self._store is None or not index.account or index.stopped:
-            return
+            return False
         with index.lock:
             snapshot = dict(index.recipes)
         try:
             self._store.save(index.account, snapshot)
             index.saved_at = self._clock()
             logger.info("recipe index %s: saved %d recipes", self._label(index), len(snapshot))
+            return True
         except Exception as exc:
             logger.warning("recipe index %s: save failed (%s)", self._label(index), type(exc).__name__)
+            return False
