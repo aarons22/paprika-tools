@@ -54,6 +54,11 @@ to the underlying API. Meal-plan writes are intentionally not exposed.
 **Core read tools:**
 - `get_sync_status`, `list_recipes`, `list_cookbook_recipes`, `get_recipe`, `list_cookbooks`, `list_categories(cookbook_uid?)`, `list_pantry_locations`, `list_pantry_items`, `list_saved_searches`, `list_grocery_lists`, `list_grocery_items`, `list_meal_plans`, `list_menus`, `list_menu_items`
 
+**Remote server (`paprika_mcp/remote.py`):**
+- Hosted variant for claude.ai connectors. It exposes only `get_sync_status` for now.
+- Auth is per user. The server is its own OAuth 2.1 authorization server: dynamic client registration, PKCE, and a `/login` page that calls `POST /v1/account/login/` and discards the password. The resulting Paprika token is sealed into the access and refresh tokens. No credentials or tokens are stored server-side.
+- A rejected Paprika token surfaces as "reconnect the Paprika connector" instead of re-authenticating.
+
 **CLI update helper:**
 - `paprika-mcp update` pulls the latest git changes, reinstalls the package, and restarts the LaunchAgent if installed.
 

@@ -155,6 +155,33 @@ $HOME/.local/bin/paprika-mcp --help
 | `add_menu_item(menu_uid, name, day, ...)` | Add a recipe or text-only item to a menu |
 | `add_grocery_item(list_uid, name, ...)` | Add a grocery item to a specific list |
 
+### Remote server (claude.ai connector)
+
+`paprika_remote.py:mcp` (which loads `paprika_mcp/remote.py`) is a hosted variant for FastMCP Cloud / Prefect Horizon that you add in claude.ai as a custom connector. It currently exposes one tool, `get_sync_status`.
+
+**No Paprika credentials are stored on the server.** On connect, claude.ai opens a sign-in page that the server itself serves. You enter your Paprika email and password, the server exchanges them for a Paprika token and discards the password, and the token travels sealed (encrypted) inside the OAuth access token claude.ai holds. Nothing is persisted server-side. Every OAuth artifact is sealed with one server key, so rotating `PAPRIKA_MCP_SECRET` revokes all connections.
+
+Environment variables:
+
+| Variable | Value |
+|----------|-------|
+| `PAPRIKA_MCP_SECRET` | At least 32 random characters, e.g. `python -c "import secrets; print(secrets.token_urlsafe(48))"` |
+| `PAPRIKA_MCP_BASE_URL` | The server's public URL, e.g. `https://paprika-mcp.fastmcp.app` |
+
+Deploy on FastMCP Cloud / Horizon:
+1. Create a hosted server from this repo, entrypoint `paprika_remote.py:mcp`, dependencies `pyproject.toml`.
+2. Set the auth mode to **passthrough**. The server runs its own OAuth, so the gateway sign-in must not sit in front of it.
+3. Add the two secrets above and deploy.
+4. In claude.ai: Settings → Connectors → Add custom connector → `https://<server>.fastmcp.app/mcp`, then Connect and sign in with Paprika.
+
+Run it locally:
+
+```bash
+PAPRIKA_MCP_SECRET=$(python -c "import secrets; print(secrets.token_urlsafe(48))") \
+PAPRIKA_MCP_BASE_URL=http://localhost:8000 \
+fastmcp run paprika_remote.py:mcp --transport http --port 8000
+```
+
 ### Config & Logs
 
 - Config: `~/Library/Application Support/paprika-mcp/config.toml`

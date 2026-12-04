@@ -1,0 +1,206 @@
+import base64
+import hashlib
+import importlib
+import json
+import os
+import secrets
+import time
+import unittest
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlparse
+
+from starlette.testclient import TestClient
+
+from paprika_mcp.oauth import TokenSealer
+
+SECRET = "x" * 48
+BASE_URL = "http://localhost"
+REDIRECT_URI = "https://claude.ai/api/mcp/auth_callback"
+
+
+class TokenSealerTests(unittest.TestCase):
+    def test_round_trip(self):
+        sealer = TokenSealer(SECRET)
+        token = sealer.seal("access", {"a": 1}, ttl=60)
+        payload, exp = sealer.unseal("access", token)
+        self.assertEqual(payload, {"a": 1})
+        self.assertGreater(exp, time.time())
+
+    def test_rejects_wrong_kind_expired_tampered_and_other_key(self):
+        sealer = TokenSealer(SECRET)
+        token = sealer.seal("access", {"a": 1}, ttl=60)
+        self.assertIsNone(sealer.unseal("refresh", token))
+        self.assertIsNone(TokenSealer("y" * 48).unseal("access", token))
+        self.assertIsNone(sealer.unseal("access", token[:-4] + "AAAA"))
+        expired = sealer.seal("access", {"a": 1}, ttl=-1)
+        self.assertIsNone(sealer.unseal("access", expired))
+
+    def test_requires_long_secret(self):
+        with self.assertRaises(ValueError):
+            TokenSealer("short")
+
+
+def _pkce():
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    return verifier, challenge
+
+
+def _mcp_call(client, token, method, params, req_id, session_id=None):
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/json, text/event-stream",
+        "Content-Type": "application/json",
+    }
+    if session_id:
+        headers["mcp-session-id"] = session_id
+    body = {"jsonrpc": "2.0", "method": method, "params": params}
+    if req_id is not None:
+        body["id"] = req_id
+    return client.post("/mcp", headers=headers, content=json.dumps(body))
+
+
+def _sse_json(response):
+    for line in response.text.splitlines():
+        if line.startswith("data:"):
+            return json.loads(line[5:])
+    return response.json()
+
+
+class RemoteOAuthFlowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, {"PAPRIKA_MCP_SECRET": SECRET, "PAPRIKA_MCP_BASE_URL": BASE_URL}):
+            import paprika_mcp.remote as remote
+
+            cls.remote = importlib.reload(remote)
+
+    def test_full_flow_reaches_tool_with_users_paprika_token(self):
+        app = self.remote.mcp.http_app()
+        with TestClient(app, base_url=BASE_URL, follow_redirects=False) as client:
+            # Unauthenticated MCP requests are challenged.
+            unauth = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
+            self.assertEqual(unauth.status_code, 401)
+            self.assertIn("www-authenticate", {k.lower() for k in unauth.headers})
+
+            # Dynamic client registration.
+            reg = client.post(
+                "/register",
+                json={
+                    "redirect_uris": [REDIRECT_URI],
+                    "token_endpoint_auth_method": "none",
+                    "grant_types": ["authorization_code", "refresh_token"],
+                    "response_types": ["code"],
+                    "client_name": "test",
+                },
+            )
+            self.assertEqual(reg.status_code, 201, reg.text)
+            client_id = reg.json()["client_id"]
+
+            # Authorize -> redirected to the Paprika login page.
+            verifier, challenge = _pkce()
+            auth = client.get(
+                "/authorize",
+                params={
+                    "response_type": "code",
+                    "client_id": client_id,
+                    "redirect_uri": REDIRECT_URI,
+                    "code_challenge": challenge,
+                    "code_challenge_method": "S256",
+                    "state": "xyz",
+                },
+            )
+            self.assertEqual(auth.status_code, 302, auth.text)
+            login_url = urlparse(auth.headers["location"])
+            self.assertEqual(login_url.path, "/login")
+            txn = parse_qs(login_url.query)["txn"][0]
+            self.assertEqual(client.get("/login", params={"txn": txn}).status_code, 200)
+
+            # Log in (Paprika call mocked) -> redirected back with a code.
+            with patch("paprika_mcp.oauth.PaprikaClient.login", return_value="PAPRIKA-TOKEN") as login:
+                done = client.post("/login", data={"txn": txn, "email": "a@b.c", "password": "pw"})
+            login.assert_called_once_with("a@b.c", "pw")
+            self.assertEqual(done.status_code, 302, done.text)
+            callback = urlparse(done.headers["location"])
+            self.assertTrue(done.headers["location"].startswith(REDIRECT_URI))
+            query = parse_qs(callback.query)
+            self.assertEqual(query["state"], ["xyz"])
+
+            # Token exchange with PKCE; a wrong verifier is rejected.
+            token_req = {
+                "grant_type": "authorization_code",
+                "code": query["code"][0],
+                "redirect_uri": REDIRECT_URI,
+                "client_id": client_id,
+            }
+            bad = client.post("/token", data={**token_req, "code_verifier": "wrong" * 10})
+            self.assertEqual(bad.json()["error"], "invalid_grant")
+            tok = client.post("/token", data={**token_req, "code_verifier": verifier})
+            self.assertEqual(tok.status_code, 200, tok.text)
+            tokens = tok.json()
+            self.assertNotIn("PAPRIKA-TOKEN", json.dumps(tokens))
+
+            # Refresh works too.
+            refreshed = client.post(
+                "/token",
+                data={"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"], "client_id": client_id},
+            )
+            self.assertEqual(refreshed.status_code, 200, refreshed.text)
+            access = refreshed.json()["access_token"]
+
+            # Authenticated tool call gets a client built from this user's Paprika token.
+            init = _mcp_call(
+                client,
+                access,
+                "initialize",
+                {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}},
+                1,
+            )
+            self.assertEqual(init.status_code, 200, init.text)
+            session_id = init.headers.get("mcp-session-id")
+            _mcp_call(client, access, "notifications/initialized", {}, None, session_id)
+
+            seen = {}
+
+            def fake_status(self):
+                seen["token"] = self._token
+                return {"recipes": 3}
+
+            with patch("paprika_mcp.client.PaprikaClient.get_sync_status", fake_status):
+                call = _mcp_call(
+                    client, access, "tools/call", {"name": "get_sync_status", "arguments": {}}, 2, session_id
+                )
+            self.assertEqual(call.status_code, 200, call.text)
+            result = _sse_json(call)["result"]
+            self.assertFalse(result.get("isError"), result)
+            self.assertEqual(seen["token"], "PAPRIKA-TOKEN")
+
+    def test_bad_login_rerenders_form(self):
+        import httpx
+
+        app = self.remote.mcp.http_app()
+        sealer = self.remote.auth._sealer
+        txn = sealer.seal(
+            "txn",
+            {
+                "client_id": "c",
+                "redirect_uri": REDIRECT_URI,
+                "redirect_uri_provided_explicitly": True,
+                "state": None,
+                "code_challenge": "x",
+                "scopes": [],
+                "resource": None,
+            },
+            ttl=60,
+        )
+        err = httpx.HTTPStatusError("nope", request=httpx.Request("POST", "http://x"), response=httpx.Response(401))
+        with TestClient(app, base_url=BASE_URL, follow_redirects=False) as client:
+            with patch("paprika_mcp.oauth.PaprikaClient.login", side_effect=err):
+                resp = client.post("/login", data={"txn": txn, "email": "a@b.c", "password": "bad"})
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("didn&#x27;t accept", resp.text)
+        self.assertNotIn('value="bad"', resp.text)  # password is never echoed back
+
+
+if __name__ == "__main__":
+    unittest.main()

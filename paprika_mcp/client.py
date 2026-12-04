@@ -11,15 +11,53 @@ import httpx
 BASE_URL = "https://www.paprikaapp.com/api"
 
 
-class PaprikaClient:
-    """HTTP client for the Paprika Recipe Manager API."""
+class PaprikaAuthError(RuntimeError):
+    """Raised when a token-only client's Paprika token is rejected."""
 
-    def __init__(self, email: str, password: str, token_cache_path: Path | None = None) -> None:
+
+class PaprikaClient:
+    """HTTP client for the Paprika Recipe Manager API.
+
+    Construct with ``email``/``password`` (local mode: logs in on demand and
+    re-authenticates on 401) or with ``token`` alone (remote mode: uses a
+    pre-issued Paprika token and never sees credentials).
+    """
+
+    def __init__(
+        self,
+        email: str | None = None,
+        password: str | None = None,
+        token_cache_path: Path | None = None,
+        token: str | None = None,
+    ) -> None:
+        if token is None and not (email and password):
+            raise ValueError("PaprikaClient needs either email/password or a token")
         self.email = email
         self.password = password
-        self._token: Optional[str] = None
+        self._token: Optional[str] = token
         self._token_cache_path = token_cache_path
-        self._load_cached_token()
+        if token is None:
+            self._load_cached_token()
+
+    @property
+    def _has_credentials(self) -> bool:
+        return bool(self.email and self.password)
+
+    @staticmethod
+    def login(email: str, password: str) -> str:
+        """Exchange Paprika credentials for a bearer token (V1 Basic Auth + form data)."""
+        credentials = base64.b64encode(f"{email}:{password}".encode()).decode()
+        response = httpx.post(
+            f"{BASE_URL}/v1/account/login/",
+            headers={
+                "Authorization": f"Basic {credentials}",
+                "Content-Type": "application/x-www-form-urlencoded",
+            },
+            data={"email": email, "password": password},
+            timeout=30,
+        )
+        response.raise_for_status()
+        return response.json()["result"]["token"]
 
     def _load_cached_token(self) -> None:
         if not self._token_cache_path:
@@ -47,19 +85,12 @@ class PaprikaClient:
             return
 
     def _authenticate(self) -> str:
-        """Obtain a bearer token using V1 Basic Auth + form data login."""
-        credentials = base64.b64encode(f"{self.email}:{self.password}".encode()).decode()
-        response = httpx.post(
-            f"{BASE_URL}/v1/account/login/",
-            headers={
-                "Authorization": f"Basic {credentials}",
-                "Content-Type": "application/x-www-form-urlencoded",
-            },
-            data={"email": self.email, "password": self.password},
-            timeout=30,
-        )
-        response.raise_for_status()
-        self._token = response.json()["result"]["token"]
+        """Obtain a bearer token using the stored email/password."""
+        if not self._has_credentials:
+            raise PaprikaAuthError(
+                "Paprika session expired or was revoked; reconnect the Paprika connector."
+            )
+        self._token = self.login(self.email, self.password)  # type: ignore[arg-type]
         self._save_cached_token(self._token)
         return self._token
 
