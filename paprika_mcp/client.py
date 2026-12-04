@@ -99,14 +99,14 @@ class PaprikaClient:
             self._authenticate()
         return self._token  # type: ignore[return-value]
 
-    def _request(self, method: str, path: str, **kwargs) -> dict:
+    def _request(self, method: str, path: str, *, timeout: float = 30, **kwargs) -> dict:
         """Make an authenticated request, retrying once on 401."""
         token = self._get_token()
         response = httpx.request(
             method,
             f"{BASE_URL}{path}",
             headers={"Authorization": f"Bearer {token}"},
-            timeout=30,
+            timeout=timeout,
             **kwargs,
         )
         if response.status_code == 401:
@@ -116,7 +116,7 @@ class PaprikaClient:
                 method,
                 f"{BASE_URL}{path}",
                 headers={"Authorization": f"Bearer {token}"},
-                timeout=30,
+                timeout=timeout,
                 **kwargs,
             )
         response.raise_for_status()
@@ -137,13 +137,13 @@ class PaprikaClient:
         """Return change counters for all Paprika resource types."""
         return self._request("GET", "/v2/sync/status/")["result"]
 
-    def list_recipes(self) -> list:
+    def list_recipes(self, *, timeout: float = 30) -> list:
         """Return lightweight list of {uid, hash} pairs for all recipes."""
-        return self._request("GET", "/v2/sync/recipes/")["result"]
+        return self._request("GET", "/v2/sync/recipes/", timeout=timeout)["result"]
 
-    def get_recipe(self, uid: str) -> dict:
+    def get_recipe(self, uid: str, *, timeout: float = 30) -> dict:
         """Return full details for a single recipe by UID."""
-        return self._request("GET", f"/v2/sync/recipe/{uid}/")["result"]
+        return self._request("GET", f"/v2/sync/recipe/{uid}/", timeout=timeout)["result"]
 
     def list_cookbooks(self) -> list[dict]:
         """Return cookbooks, including their UIDs and default status."""

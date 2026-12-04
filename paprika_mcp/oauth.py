@@ -59,6 +59,7 @@ from fastmcp.server.auth.auth import (
 )
 
 from .client import PaprikaClient
+from .index_store import INDEX_TTL_SECONDS, account_id
 
 LOGIN_PATH = "/login"
 
@@ -68,6 +69,9 @@ ACCESS_TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60
 REFRESH_TOKEN_TTL_SECONDS = 365 * 24 * 60 * 60
 
 PAPRIKA_TOKEN_CLAIM = "paprika_token"
+# HMAC of the Paprika email under the server secret; keys the stored recipe index.
+# Absent from tokens issued before it was added, until the user reconnects.
+ACCOUNT_CLAIM = "paprika_account"
 
 # Sign-in attempt limits (sliding windows). Kept in memory, so they reset when an
 # instance restarts; good enough to stop bulk credential testing.
@@ -176,13 +180,17 @@ class TokenSealer:
 class PaprikaOAuthProvider(OAuthProvider):
     """OAuth provider whose "identity provider" is a Paprika email/password login."""
 
-    def __init__(self, *, base_url: AnyHttpUrl | str, secret: str) -> None:
+    def __init__(self, *, base_url: AnyHttpUrl | str, secret: str, stores_recipe_index: bool = False) -> None:
+        """``stores_recipe_index``: the server persists an encrypted recipe index, so
+        the sign-in page discloses it and requires the user's consent."""
         super().__init__(
             base_url=base_url,
             client_registration_options=ClientRegistrationOptions(enabled=True),
         )
         self._sealer = TokenSealer(secret)
+        self._secret = secret
         self._login_limiter = LoginRateLimiter()
+        self._stores_index = stores_recipe_index
 
     # --- Client registration (client_id *is* the sealed client metadata) ---
 
@@ -236,7 +244,7 @@ class PaprikaOAuthProvider(OAuthProvider):
             txn = request.query_params.get("txn", "")
             if self._sealer.unseal("txn", txn) is None:
                 return _error_page("This sign-in link is invalid or has expired. Start again from Claude.")
-            return _login_page(txn)
+            return _login_page(txn, stores_index=self._stores_index)
 
         form = await request.form()
         txn = str(form.get("txn", ""))
@@ -246,8 +254,11 @@ class PaprikaOAuthProvider(OAuthProvider):
         if opened is None:
             return _error_page("This sign-in link is invalid or has expired. Start again from Claude.")
         params, _ = opened
+        page = {"stores_index": self._stores_index}
         if not email or not password:
-            return _login_page(txn, email=email, error="Enter your Paprika email and password.")
+            return _login_page(txn, email=email, error="Enter your Paprika email and password.", **page)
+        if self._stores_index and form.get("consent") != "yes":
+            return _login_page(txn, email=email, error="Tick the box to agree before connecting.", **page)
 
         if not self._login_limiter.allow_attempt(_client_ip(request), email):
             return _login_page(
@@ -255,6 +266,7 @@ class PaprikaOAuthProvider(OAuthProvider):
                 email=email,
                 error="Too many sign-in attempts. Wait a few minutes and try again.",
                 status_code=429,
+                **page,
             )
 
         try:
@@ -262,15 +274,16 @@ class PaprikaOAuthProvider(OAuthProvider):
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code in (400, 401, 403):
                 self._login_limiter.record_failure(email)
-                return _login_page(txn, email=email, error="Paprika didn't accept that email and password.")
-            return _login_page(txn, email=email, error="Paprika sign-in failed. Try again in a moment.")
+                return _login_page(txn, email=email, error="Paprika didn't accept that email and password.", **page)
+            return _login_page(txn, email=email, error="Paprika sign-in failed. Try again in a moment.", **page)
         except (httpx.HTTPError, KeyError, ValueError):
-            return _login_page(txn, email=email, error="Paprika sign-in failed. Try again in a moment.")
+            return _login_page(txn, email=email, error="Paprika sign-in failed. Try again in a moment.", **page)
 
         code = self._sealer.seal(
             "code",
             {
                 "paprika_token": paprika_token,
+                "account": account_id(self._secret, email),
                 "client_id": params["client_id"],
                 "redirect_uri": params["redirect_uri"],
                 "redirect_uri_provided_explicitly": params["redirect_uri_provided_explicitly"],
@@ -316,6 +329,7 @@ class PaprikaOAuthProvider(OAuthProvider):
             client_id=data["client_id"],
             scopes=authorization_code.scopes,
             paprika_token=data["paprika_token"],
+            account=data.get("account"),
             resource=data.get("resource"),
         )
 
@@ -354,6 +368,7 @@ class PaprikaOAuthProvider(OAuthProvider):
             client_id=data["client_id"],
             scopes=scopes or data["scopes"],
             paprika_token=data["paprika_token"],
+            account=data.get("account"),
             resource=data.get("resource"),
         )
 
@@ -370,7 +385,7 @@ class PaprikaOAuthProvider(OAuthProvider):
             scopes=data["scopes"],
             expires_at=exp,
             resource=data.get("resource"),
-            claims={PAPRIKA_TOKEN_CLAIM: data["paprika_token"]},
+            claims={PAPRIKA_TOKEN_CLAIM: data["paprika_token"], ACCOUNT_CLAIM: data.get("account")},
         )
 
     async def revoke_token(self, token: AccessToken | RefreshToken) -> None:
@@ -383,12 +398,14 @@ class PaprikaOAuthProvider(OAuthProvider):
         client_id: str,
         scopes: list[str],
         paprika_token: str,
+        account: str | None,
         resource: str | None,
     ) -> OAuthToken:
         payload = {
             "client_id": client_id,
             "scopes": scopes,
             "paprika_token": paprika_token,
+            "account": account,
             "resource": resource,
         }
         return OAuthToken(
@@ -421,26 +438,56 @@ _PAGE = """<!DOCTYPE html>
   button {{ margin-top: 1.25rem; width: 100%; padding: .7rem; font-size: 1rem; border: 0;
             border-radius: 6px; background: #c0392b; color: #fff; cursor: pointer; }}
   .error {{ color: #b00020; font-size: .9rem; }}
+  .notice {{ background: #faf6ef; border: 1px solid #eadfcd; border-radius: 8px; padding: .25rem .9rem; margin: 1rem 0; }}
+  .notice p {{ margin: .6rem 0; font-size: .85rem; }}
+  .consent {{ display: flex; gap: .5rem; align-items: flex-start; font-size: .85rem; color: #333; margin-top: 1rem; }}
+  .consent input {{ width: auto; margin-top: .15rem; }}
 </style>
 </head>
 <body><main>{body}</main></body>
 </html>"""
 
 
+_INDEX_DAYS = INDEX_TTL_SECONDS // 86400
+
+_STORAGE_NOTICE = f"""
+  <p><strong>Your recipes are stored, encrypted, on this server's storage.</strong> To make recipe
+  search fast, the server keeps an index of your recipes (names, categories, ratings, times and
+  ingredient text) in Cloudflare storage run by this server's operator, not by Paprika.</p>
+  <p>It's encrypted with a key tied to your account and this server's secret key, so the stored data
+  can't be read on its own. The server's operator holds that key and could decrypt it.</p>
+  <p>It's deleted after {_INDEX_DAYS} days without use, or right away if you ask Claude to delete your
+  stored data.</p>"""
+
+_STORAGE_CONSENT = """
+  <label class="consent"><input type="checkbox" name="consent" value="yes" required>
+  <span>I understand this connector is unofficial, and I agree to an encrypted index of my recipes
+  being stored on this server's storage, not Paprika's.</span></label>"""
+
+
 def _login_page(
-    txn: str, *, email: str = "", error: str | None = None, status_code: int | None = None
+    txn: str,
+    *,
+    email: str = "",
+    error: str | None = None,
+    status_code: int | None = None,
+    stores_index: bool = False,
 ) -> HTMLResponse:
     error_html = f'<p class="error">{html.escape(error)}</p>' if error else ""
     body = f"""
 <h1>Connect your Paprika account</h1>
-<p>Your password is sent to Paprika once to get an access token, then discarded. It isn't stored.</p>
+<div class="notice">
+  <p><strong>Unofficial.</strong> This connector isn't made, endorsed or supported by Paprika. It uses
+  Paprika's undocumented API, which may change or break at any time.</p>
+  <p>Your password is sent to Paprika once to get an access token, then discarded. It isn't stored.</p>{_STORAGE_NOTICE if stores_index else ""}
+</div>
 {error_html}
 <form method="post" action="{LOGIN_PATH}">
   <input type="hidden" name="txn" value="{html.escape(txn)}">
   <label for="email">Paprika email</label>
   <input id="email" name="email" type="email" autocomplete="username" required value="{html.escape(email)}">
   <label for="password">Password</label>
-  <input id="password" name="password" type="password" autocomplete="current-password" required>
+  <input id="password" name="password" type="password" autocomplete="current-password" required>{_STORAGE_CONSENT if stores_index else ""}
   <button type="submit">Connect</button>
 </form>"""
     if status_code is None:

@@ -169,10 +169,15 @@ $HOME/.local/bin/paprika-mcp --help
 | `add_recipe_to_grocery_list(uid, list_name?, exclude?, skip_pantry_items?)` | Add a recipe's ingredients, linked to the recipe; flags or skips what's in your pantry |
 | `check_off_grocery_items(names, list_name?, checked?)` | Check items off by name, or put them back |
 | `get_sync_status()` | Connection check (change counters, not item counts) |
+| `delete_my_stored_data()` | Delete your stored recipe index (see below); your Paprika account is unchanged |
 
-**No Paprika credentials are stored on the server.** On connect, claude.ai opens a sign-in page that the server itself serves. You enter your Paprika email and password, the server exchanges them for a Paprika token and discards the password, and the token travels sealed (encrypted) inside the OAuth access token claude.ai holds. Nothing is persisted server-side. Every OAuth artifact is sealed with one server key, so rotating `PAPRIKA_MCP_SECRET` revokes all connections.
+**No Paprika credentials are stored on the server.** On connect, claude.ai opens a sign-in page that the server itself serves. You enter your Paprika email and password, the server exchanges them for a Paprika token and discards the password, and the token travels sealed (encrypted) inside the OAuth access token claude.ai holds. Every OAuth artifact is sealed with one server key, so rotating `PAPRIKA_MCP_SECRET` revokes all connections.
 
-Paprika's API lists recipes only as `{uid, hash}` pairs, so `find_recipes` builds a search index by fetching each recipe once. On the hosted server that index lives **only in memory**, one per signed-in user, and is never written to disk. A large library indexes over the first few searches, and a search says when results are still incomplete. After that, only changed recipes are fetched.
+**Recipe search keeps an encrypted index of your recipes.** Paprika's API lists recipes only as `{uid, hash}` pairs, and it throttles detail fetches to about one per second. So `find_recipes` builds a search index in the background: names, categories, rating, times, favorite flag, cookbook and ingredient text for each recipe. The first build takes about half an hour for a 1,600-recipe library. Searches never wait for it; until it finishes, results say how many recipes aren't searchable yet. After that, only new or changed recipes are fetched.
+- With Cloudflare KV configured (as on the hosted instance), the index is saved there so it survives restarts and redeploys. It's compressed and encrypted per account, with a key derived from the server secret and an HMAC of your Paprika email. KV holds neither your email nor readable recipe data. Anyone holding the server secret can decrypt it.
+- Each stored index expires 90 days after it was last used. `delete_my_stored_data` deletes it immediately.
+- Without KV, the index lives only in memory and is rebuilt after every restart.
+- Connections made before this feature existed keep a memory-only index until you reconnect.
 
 Sign-in attempts are rate limited (per IP, per email, and overall), so the login page can't be used to test stolen Paprika passwords in bulk.
 
@@ -180,11 +185,12 @@ Sign-in attempts are rate limited (per IP, per email, and overall), so the login
 
 If you don't want to host your own, you're welcome to use mine. In claude.ai: Settings → Connectors → Add custom connector, set the URL to **`https://paprika-mcp.fastmcp.app/mcp`**, name it something like "Unofficial Paprika MCP", then Connect and sign in with your Paprika account.
 
-Before you do, understand what you're trusting:
+The sign-in page repeats the key points below and asks you to agree to the stored index before connecting. Before you do, understand what you're trusting:
+- **Your recipes are stored, encrypted, on storage I control, not on Paprika's.** To make search fast, the server keeps an encrypted index of your recipes (names, categories, ratings, times and ingredient text) in my Cloudflare account. The stored data can't be read on its own, but I hold the server secret that decrypts it, so you're trusting me with it. It's deleted after 90 days without use, or immediately when you ask Claude to "delete my stored data".
 - **Your password passes through my server.** It's sent once to Paprika to get a token and is never stored or logged by this code. Still, you're trusting that the deployed server runs this repository's code. If that isn't acceptable, host your own (below). It takes a few minutes.
 - **The hosting platform logs MCP requests.** FastMCP Cloud / Horizon keeps request and response logs for tool calls, so as the operator I can see the results of the tools you run. The sign-in page itself isn't an MCP request.
 - **Best effort, unofficial.** This isn't affiliated with or endorsed by Paprika. It uses Paprika's undocumented API, which can change or break at any time, and the hosted instance comes with no uptime or support guarantees.
-- **Disconnecting.** Remove the connector in claude.ai to stop using it, and claude.ai discards its copy of your token. The server can't revoke an individual user's tokens, only everyone's at once by rotating its key.
+- **Disconnecting.** Remove the connector in claude.ai to stop using it, and claude.ai discards its copy of your token. Ask Claude to delete your stored data first if you want the recipe index gone right away; otherwise it expires on its own after 90 days. The server can't revoke an individual user's tokens, only everyone's at once by rotating its key.
 
 #### Host your own
 
@@ -194,11 +200,16 @@ Environment variables:
 |----------|-------|
 | `PAPRIKA_MCP_SECRET` | At least 32 random characters, e.g. `python -c "import secrets; print(secrets.token_urlsafe(48))"` |
 | `PAPRIKA_MCP_BASE_URL` | The server's public URL, e.g. `https://paprika-mcp.fastmcp.app` |
+| `PAPRIKA_MCP_KV_ACCOUNT_ID` | Optional: your Cloudflare account ID, to store recipe indexes in KV |
+| `PAPRIKA_MCP_KV_NAMESPACE_ID` | Optional: the KV namespace ID |
+| `PAPRIKA_MCP_KV_API_TOKEN` | Optional: a Cloudflare API token with **Account → Workers KV Storage → Edit** permission |
+
+Set all three KV variables or none. With them, the sign-in page discloses the stored index and requires users to agree to it. Without them, nothing is stored and indexes are rebuilt after each restart.
 
 Deploy on FastMCP Cloud / Horizon:
 1. Create a hosted server from this repo, entrypoint `paprika_remote.py:mcp`, dependencies `pyproject.toml`.
 2. Set the auth mode to **passthrough**. The server runs its own OAuth, so the gateway sign-in must not sit in front of it.
-3. Add the two secrets above and deploy.
+3. Add the secrets above and deploy.
 4. In claude.ai: Settings → Connectors → Add custom connector → `https://<server>.fastmcp.app/mcp`, then Connect and sign in with Paprika.
 
 Run it locally:

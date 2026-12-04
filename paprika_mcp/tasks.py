@@ -16,7 +16,7 @@ from datetime import date, timedelta
 from typing import Any
 
 from .client import PaprikaClient
-from .recipe_cache import RecipeCache
+from .recipe_cache import FETCH_INTERVAL_SECONDS, RecipeCache
 
 MEAL_TYPES = {0: "Breakfast", 1: "Lunch", 2: "Dinner", 3: "Snack"}
 NO_AISLE = "Other"
@@ -319,8 +319,12 @@ def find_recipes(
     cookbook: str | None = None,
     favorites_only: bool = False,
     limit: int = 20,
+    account: str | None = None,
 ) -> dict[str, Any]:
-    """Search all recipes by name words, ingredients, category, cookbook, favorites."""
+    """Search all recipes by name words, ingredients, category, cookbook, favorites.
+
+    ``account`` lets the cache persist the index; see ``RecipeCache.refresh``.
+    """
     if not 1 <= limit <= MAX_SEARCH_RESULTS:
         raise ValueError(f"limit must be between 1 and {MAX_SEARCH_RESULTS}")
     cookbooks = client.list_cookbooks()
@@ -330,7 +334,7 @@ def find_recipes(
     if cookbook:
         wanted_book = str(_resolve_cookbook(cookbooks, cookbook).get("uid", "")).lower()
 
-    refreshed = cache.refresh(client, key)
+    refreshed = cache.refresh(client, key, account)
     words = [w for w in (query or "").casefold().split() if w]
     needed = [i.strip().casefold() for i in (ingredients or []) if i.strip()]
     wanted_category = category.strip().casefold() if category else None
@@ -381,9 +385,11 @@ def find_recipes(
 
     response: dict[str, Any] = {"total_matches": len(matches), "recipes": results}
     if refreshed.pending:
+        minutes = max(1, round(refreshed.pending * FETCH_INTERVAL_SECONDS / 60))
         response["note"] = (
-            f"Still indexing: searched {len(refreshed.recipes)} recipes, "
-            f"{refreshed.pending} not indexed yet. Search again to include them."
+            f"Indexing in the background: searched the {len(refreshed.recipes)} recipes indexed so far; "
+            f"{refreshed.pending} more will be searchable in about {minutes} min. Results may be incomplete "
+            "until then, so if the recipe isn't found, say indexing is still in progress."
         )
     return response
 

@@ -1,7 +1,9 @@
-import threading
+import time
 import unittest
 
 from paprika_mcp import tasks
+from paprika_mcp.client import PaprikaAuthError
+from paprika_mcp.index_store import MemoryIndexStore
 from paprika_mcp.recipe_cache import RecipeCache, cache_key
 from paprika_mcp.tasks import NotFoundError, parse_ingredient_line
 
@@ -32,8 +34,11 @@ class FakeClient:
         self.pantry = pantry or []
         self.saved = []
         self.fetches = []
+        self.list_error = None
 
-    def list_recipes(self):
+    def list_recipes(self, timeout=30):
+        if self.list_error:
+            raise self.list_error
         return [{"uid": uid, "hash": self.hashes[uid]} for uid in self.recipes]
 
     def get_recipe(self, uid):
@@ -60,7 +65,7 @@ class FakeClient:
         return {"result": True}
 
 
-def fetch(client, uid):
+def fetch(client, uid, timeout):
     return client.get_recipe(uid)
 
 
@@ -72,76 +77,154 @@ class FakeClock:
         return self.now
 
 
+def make_cache(**kwargs):
+    kwargs.setdefault("clock", FakeClock())
+    kwargs.setdefault("fetch", fetch)
+    kwargs.setdefault("sleep", lambda seconds: None)
+    kwargs.setdefault("background", False)
+    return RecipeCache(**kwargs)
+
+
+class SpyStore(MemoryIndexStore):
+    def __init__(self):
+        super().__init__("s" * 40)
+        self.saves = []
+
+    def save(self, account, recipes):
+        self.saves.append(len(recipes))
+        super().save(account, recipes)
+
+
 class RecipeCacheTests(unittest.TestCase):
-    def test_hash_aware_refresh_and_removal(self):
-        clock = FakeClock()
-        cache = RecipeCache(clock=clock, fetch=fetch, workers=2, stub_ttl_seconds=30)
+    def test_refresh_never_fetches_and_worker_fills_in(self):
+        cache = make_cache()
         client = FakeClient([recipe("A", "Apple Pie"), recipe("B", "Bread")])
         first = cache.refresh(client, "k")
-        self.assertEqual((first.fetched, first.pending, len(first.recipes)), (2, 0, 2))
+        self.assertEqual((len(first.recipes), first.pending, client.fetches), (0, 2, []))
+        cache.run_until_idle("k")
+        done = cache.refresh(client, "k")
+        self.assertEqual((len(done.recipes), done.pending), (2, 0))
 
-        # Within the stub TTL nothing is re-listed or fetched.
-        self.assertEqual(cache.refresh(client, "k").fetched, 0)
+    def test_hash_aware_refresh_and_removal(self):
+        clock = FakeClock()
+        cache = make_cache(clock=clock, stub_ttl_seconds=30)
+        client = FakeClient([recipe("A", "Apple Pie"), recipe("B", "Bread")])
+        cache.refresh(client, "k")
+        cache.run_until_idle("k")
 
         clock.now = 31
         client.hashes["A"] = "h2"
         client.recipes["A"]["name"] = "Apple Tart"
         del client.recipes["B"], client.hashes["B"]
         client.fetches.clear()
-        second = cache.refresh(client, "k")
+        self.assertEqual(cache.refresh(client, "k").pending, 1)
+        cache.run_until_idle("k")
         self.assertEqual(client.fetches, ["A"])
-        self.assertEqual([r["name"] for r in second.recipes], ["Apple Tart"])
+        self.assertEqual([r["name"] for r in cache.refresh(client, "k").recipes], ["Apple Tart"])
 
-    def test_time_budget_leaves_rest_pending(self):
-        clock = FakeClock()
+    def test_paced_and_backs_off_on_failures_then_gives_up(self):
+        sleeps = []
+        calls = {"B": 0}
 
-        def slow_fetch(client, uid):
-            clock.now += 10  # every fetch "takes" 10 seconds
-            return client.get_recipe(uid)
-
-        cache = RecipeCache(clock=clock, fetch=slow_fetch, workers=1, budget_seconds=25)
-        client = FakeClient([recipe(str(i), f"R{i}") for i in range(10)])
-        result = cache.refresh(client, "k")
-        self.assertLess(result.fetched, 10)
-        self.assertEqual(result.pending, 10 - result.fetched)
-        # The next call continues where the last left off, even within the stub TTL.
-        again = cache.refresh(client, "k")
-        self.assertGreater(again.fetched, 0)
-        self.assertEqual(len(again.recipes), result.fetched + again.fetched)
-
-    def test_failed_fetches_stay_pending(self):
-        def flaky(client, uid):
+        def flaky(client, uid, timeout):
             if uid == "B":
-                raise RuntimeError("boom")
+                calls["B"] += 1
+                raise TimeoutError("stalled")
             return client.get_recipe(uid)
 
-        cache = RecipeCache(clock=FakeClock(), fetch=flaky)
-        result = cache.refresh(FakeClient([recipe("A", "A"), recipe("B", "B")]), "k")
-        self.assertEqual((result.fetched, result.pending), (1, 1))
+        cache = make_cache(fetch=flaky, sleep=sleeps.append, fetch_interval=1.5, stall_backoff=15)
+        client = FakeClient([recipe("A", "A"), recipe("B", "B")])
+        cache.refresh(client, "k")
+        cache.run_until_idle("k")
+        self.assertEqual(calls["B"], 5)  # MAX_ATTEMPTS, then dropped until the next stub sync
+        self.assertEqual(sleeps.count(15), 5)
+        self.assertIn(1.5, sleeps)  # paced after the successful fetch
+        result = cache.refresh(client, "k")
+        self.assertEqual(([r["uid"] for r in result.recipes], result.pending), (["A"], 0))
+
+    def test_auth_error_pauses_and_keeps_work(self):
+        def expired(client, uid, timeout):
+            raise PaprikaAuthError("expired")
+
+        cache = make_cache(fetch=expired)
+        client = FakeClient([recipe("A", "A")])
+        cache.refresh(client, "k")
+        cache.run_until_idle("k")
+        self.assertEqual(cache.refresh(client, "k").pending, 1)
+
+    def test_persists_checkpoints_and_reloads_after_restart(self):
+        store = SpyStore()
+        client = FakeClient([recipe(str(i), f"R{i}") for i in range(5)])
+        cache = make_cache(store=store, checkpoint_every=2)
+        cache.refresh(client, "acct", "acct")
+        cache.run_until_idle("acct")
+        self.assertEqual(store.saves, [2, 4, 5])  # two checkpoints, then the final save
+
+        client.fetches.clear()
+        clock = FakeClock()
+        restarted = make_cache(store=store, clock=clock)
+        result = restarted.refresh(client, "acct", "acct")
+        self.assertEqual((len(result.recipes), result.pending, client.fetches), (5, 0, []))
+        self.assertEqual(store.saves[-1], 5)  # first use after a restart refreshes the expiry
+        saves = len(store.saves)
+        clock.now = 3600
+        restarted.refresh(client, "acct", "acct")
+        self.assertEqual(len(store.saves), saves)  # but not on every search
+        clock.now = 25 * 3600
+        restarted.refresh(client, "acct", "acct")
+        self.assertEqual(len(store.saves), saves + 1)
+
+    def test_without_account_nothing_is_stored(self):
+        store = SpyStore()
+        cache = make_cache(store=store)
+        cache.refresh(FakeClient([recipe("A", "A")]), "k")
+        cache.run_until_idle("k")
+        self.assertEqual(store.saves, [])
+
+    def test_forget_deletes_memory_and_storage(self):
+        store = SpyStore()
+        cache = make_cache(store=store)
+        client = FakeClient([recipe("A", "A")])
+        cache.refresh(client, "acct", "acct")
+        cache.run_until_idle("acct")
+        cache.forget("acct", "acct")
+        self.assertIsNone(store.load("acct"))
+        self.assertEqual(cache.refresh(client, "acct", "acct").pending, 1)
 
     def test_users_are_separate_and_lru_evicted(self):
-        cache = RecipeCache(clock=FakeClock(), fetch=fetch, max_users=2)
-        cache.refresh(FakeClient([recipe("A", "A")]), "u1")
-        cache.refresh(FakeClient([recipe("B", "B")]), "u2")
-        self.assertEqual([r["uid"] for r in cache.refresh(FakeClient([recipe("A", "A")]), "u1").recipes], ["A"])
-        cache.refresh(FakeClient([recipe("C", "C")]), "u3")  # evicts u2 (least recently used)
-        evicted_client = FakeClient([recipe("B", "B")])
-        self.assertEqual(cache.refresh(evicted_client, "u2").fetched, 1)
+        cache = make_cache(max_users=2)
+        for key in ("u1", "u2"):
+            cache.refresh(FakeClient([recipe(key, key)]), key)
+            cache.run_until_idle(key)
+        cache.refresh(FakeClient([recipe("u1", "u1")]), "u1")  # u1 is now most recent
+        cache.refresh(FakeClient([recipe("u3", "u3")]), "u3")  # evicts u2
+        self.assertEqual(cache.refresh(FakeClient([recipe("u2", "u2")]), "u2").pending, 1)
+
+    def test_background_worker_runs_on_its_own(self):
+        cache = RecipeCache(fetch=fetch, fetch_interval=0)
+        client = FakeClient([recipe(str(i), f"R{i}") for i in range(20)])
+        cache.refresh(client, "k")
+        deadline = time.monotonic() + 5
+        while cache.refresh(client, "k").pending and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(sorted(client.fetches), sorted(str(i) for i in range(20)))  # each fetched once
+
+    def test_stalled_stub_sync_searches_existing_index(self):
+        clock = FakeClock()
+        cache = make_cache(clock=clock)
+        client = FakeClient([recipe("A", "A")])
+        cache.refresh(client, "k")
+        cache.run_until_idle("k")
+        clock.now = 31
+        client.list_error = TimeoutError("stalled")
+        self.assertEqual([r["uid"] for r in cache.refresh(client, "k").recipes], ["A"])
+        with self.assertRaises(RuntimeError):  # nothing to fall back on
+            make_cache().refresh(client, "other")
 
     def test_cache_key_hides_token(self):
         key = cache_key("secret-token")
         self.assertNotIn("secret", key)
         self.assertEqual(len(key), 64)
-
-    def test_concurrent_refreshes_for_one_user_fetch_once(self):
-        cache = RecipeCache(clock=FakeClock(), fetch=fetch)
-        client = FakeClient([recipe(str(i), f"R{i}") for i in range(20)])
-        threads = [threading.Thread(target=cache.refresh, args=(client, "k")) for _ in range(4)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-        self.assertEqual(sorted(client.fetches), sorted(str(i) for i in range(20)))
 
 
 class FindRecipesTests(unittest.TestCase):
@@ -153,7 +236,9 @@ class FindRecipesTests(unittest.TestCase):
             recipe("4", "Banana Bread", "3 bananas", ["Baking"], cookbook_uid="BOOK-BAKE", total_time="1 hr"),
             recipe("5", "Old Chicken Thing", "chicken", in_trash=True),
         ])
-        self.cache = RecipeCache(clock=FakeClock(), fetch=fetch)
+        self.cache = make_cache()
+        self.cache.refresh(self.client, "k")
+        self.cache.run_until_idle("k")
 
     def find(self, **kwargs):
         return tasks.find_recipes(self.client, self.cache, "k", **kwargs)
@@ -185,16 +270,10 @@ class FindRecipesTests(unittest.TestCase):
             self.find(cookbook="Nope")
         self.assertIn("Baking", str(err.exception))
 
-    def test_note_when_still_indexing(self):
-        clock = FakeClock()
-
-        def slow(client, uid):
-            clock.now += 10
-            return client.get_recipe(uid)
-
-        cache = RecipeCache(clock=clock, fetch=slow, workers=1, budget_seconds=15)
-        result = tasks.find_recipes(self.client, cache, "k")
-        self.assertIn("Still indexing", result["note"])
+    def test_note_while_indexing_with_estimate(self):
+        result = tasks.find_recipes(self.client, make_cache(), "fresh")
+        self.assertEqual(result["recipes"], [])
+        self.assertIn("5 more will be searchable in about 1 min", result["note"])
 
 
 class ParseIngredientTests(unittest.TestCase):
