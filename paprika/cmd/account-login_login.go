@@ -4,17 +4,54 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"os"
+	"strings"
+	"time"
 
 	"github.com/aarons22/paprika-tools/paprika/internal"
-	"github.com/aarons22/paprika-tools/paprika/internal/client"
 	"github.com/spf13/cobra"
 )
 
 var (
 	loginEmail    string
 	loginPassword string
+	// loginURL is a variable so tests can point it at a local server.
+	loginURL = "https://www.paprikaapp.com/api/v1/account/login/"
 )
+
+// paprikaLogin exchanges credentials for a bearer token. Paprika's login
+// endpoint reads form fields (plus Basic auth), not a JSON body.
+func paprikaLogin(email, password string) (string, error) {
+	form := url.Values{"email": {email}, "password": {password}}
+	req, err := http.NewRequest("POST", loginURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.SetBasicAuth(email, password)
+	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", err
+	}
+	// Extract token from {"result": {"token": "..."}}
+	var parsed struct {
+		Result struct {
+			Token string `json:"token"`
+		} `json:"result"`
+	}
+	if resp.StatusCode >= 300 || json.Unmarshal(body, &parsed) != nil || parsed.Result.Token == "" {
+		return "", fmt.Errorf("login failed (HTTP %d): %s", resp.StatusCode, string(body))
+	}
+	return parsed.Result.Token, nil
+}
 
 var accountLoginLoginCmd = &cobra.Command{
 	Use:   "login",
@@ -28,25 +65,12 @@ the token from that file automatically.`,
 			return fmt.Errorf("--email and --password are required")
 		}
 
-		c := client.NewClient("https://www.paprikaapp.com/api/v1", "")
-
-		body := map[string]string{"email": loginEmail, "password": loginPassword}
-		resp, err := c.Do("POST", "/account/login/", nil, nil, body)
+		token, err := paprikaLogin(loginEmail, loginPassword)
 		if err != nil {
 			return err
 		}
 
-		// Extract token from {"result": {"token": "..."}}
-		var parsed struct {
-			Result struct {
-				Token string `json:"token"`
-			} `json:"result"`
-		}
-		if err := json.Unmarshal(resp, &parsed); err != nil || parsed.Result.Token == "" {
-			return fmt.Errorf("unexpected response (no token): %s", string(resp))
-		}
-
-		cfg := &internal.Config{Token: parsed.Result.Token}
+		cfg := &internal.Config{Token: token}
 		path, err := internal.Save("paprika", cfg)
 		if err != nil {
 			return fmt.Errorf("saving token: %w", err)
