@@ -42,6 +42,12 @@ const fields = [
   "on_favorites", "is_pinned", "in_trash", "total_time",
 ];
 
+// Every key is derived from INDEX_SECRET, so without a real one requests could be
+// forged and indexes sealed under a guessable key. Refuse to do anything instead.
+function hasSecret(env: Env): boolean {
+  return typeof env.INDEX_SECRET === "string" && env.INDEX_SECRET.length >= 32;
+}
+
 function bytesFromHex(hex: string): Uint8Array {
   if (!/^[0-9a-f]+$/.test(hex) || hex.length % 2) throw new Error("Invalid signature");
   return Uint8Array.from(hex.match(/../g)!, (part) => parseInt(part, 16));
@@ -198,6 +204,7 @@ function summarize(recipe: Record<string, unknown>, hash: string | null): Recipe
 
 export class IndexWorkflow extends WorkflowEntrypoint<Env, JobEvent> {
   async run(event: WorkflowEvent<JobEvent>, step: WorkflowStep): Promise<void> {
+    if (!hasSecret(this.env)) throw new Error("INDEX_SECRET is missing or shorter than 32 characters");
     const { account } = event.payload;
     const status = await step.do("check recipe changes", async () => {
       const token = await tokenFor(this.env, account);
@@ -273,6 +280,10 @@ export default {
     const workflow = (ctx.exports as { IndexWorkflow: Workflow }).IndexWorkflow;
     const path = new URL(request.url).pathname;
     if (request.method !== "POST" || (path !== "/start" && path !== "/delete")) return new Response("Not found", { status: 404 });
+    if (!hasSecret(env)) {
+      console.error("INDEX_SECRET is missing or shorter than 32 characters; refusing requests");
+      return new Response("Service unavailable", { status: 503 });
+    }
     const body = await verifyRequest(request, env.INDEX_SECRET);
     if (!body) return new Response("Unauthorized", { status: 401 });
     const { account } = body;
@@ -309,6 +320,10 @@ export default {
     return Response.json({ queued: true });
   },
   async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
+    if (!hasSecret(env)) {
+      console.error("INDEX_SECRET is missing or shorter than 32 characters; skipping scheduled sync");
+      return;
+    }
     const workflow = (ctx.exports as { IndexWorkflow: Workflow }).IndexWorkflow;
     let tokenCursor: string | undefined;
     do {
