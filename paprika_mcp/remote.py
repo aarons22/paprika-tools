@@ -24,7 +24,7 @@ auth = PaprikaOAuthProvider(
     secret=os.environ["PAPRIKA_MCP_SECRET"],
 )
 
-mcp = FastMCP("Paprika", auth=auth)
+mcp = FastMCP("Unofficial Paprika MCP", auth=auth)
 
 
 def _client() -> PaprikaClient:
