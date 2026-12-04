@@ -2,14 +2,14 @@ package cmd
 
 import (
 	"bytes"
-	"io"
-	"mime/multipart"
 	"fmt"
-	"os"
-	"path/filepath"
-	"github.com/spf13/cobra"
 	"github.com/aarons22/paprika-tools/paprika/internal/client"
 	"github.com/aarons22/paprika-tools/paprika/internal/output"
+	"github.com/spf13/cobra"
+	"io"
+	"mime/multipart"
+	"os"
+	"path/filepath"
 )
 
 var (
@@ -17,9 +17,9 @@ var (
 )
 
 var recipesUpsertRecipeCmd = &cobra.Command{
-	Use: "upsertRecipe <uid>",
+	Use:   "upsertRecipe <uid>",
 	Short: "Create or update a recipe",
-	Args: cobra.ExactArgs(1),
+	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		baseURL, _ := cmd.Root().PersistentFlags().GetString("base-url")
 		token := os.Getenv("PAPRIKA_TOKEN")

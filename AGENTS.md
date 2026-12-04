@@ -51,9 +51,13 @@ Use `commandspec update` (not `init`) when the spec changes after the initial ge
 |------|---------------|
 | `paprika/cmd/account-login_login.go` | Entire file — `--email`/`--password` flags, hardcoded auth URL, auto-save token logic |
 | `paprika/internal/config.go` | `Save()` function — writes token to `~/.config/paprika/config.yaml` |
+| `paprika/cmd/cookbooks.go` | Cookbook commands — use the v3 sync endpoint and build gzip multipart writes |
+| `paprika/cmd/v3_read.go` | Pantry-location and saved-search reads — use v3 sync endpoints |
+| `paprika/cmd/v3_write.go` | Saved-search create/update — gzip multipart v3 sync write |
 
 After regenerating, also fix:
 - `go.mod` module name → `github.com/aarons22/paprika-tools/paprika`
 - All `import "paprika/..."` → `import "github.com/aarons22/paprika-tools/paprika/..."`
 - Remove unused `"encoding/base64"` import from `internal/client/client.go`
 - Patch `account-login.go` group name from `account-login` → `account`
+- Keep custom cookbook, pantry-location, and saved-search commands pointed at `/v3/sync/`; CommandSpec currently generates them against the v2 base URL.

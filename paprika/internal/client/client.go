@@ -14,7 +14,6 @@ import (
 // DefaultBaseURL is the default API base URL embedded from the OpenAPI spec.
 const DefaultBaseURL = "https://www.paprikaapp.com/api/v2/sync"
 
-
 // Client holds the configuration for making authenticated HTTP requests.
 type Client struct {
 	BaseURL    string
@@ -29,8 +28,8 @@ func NewClient(baseURL, token string) *Client {
 		baseURL = DefaultBaseURL
 	}
 	return &Client{
-		BaseURL:    baseURL,
-		Token:      token,
+		BaseURL: baseURL,
+		Token:   token,
 		HTTPClient: &http.Client{
 			Timeout: 30 * time.Second,
 		},

@@ -1,3 +1,4 @@
-fastmcp
+fastmcp>=4.0
 httpx
+cryptography>=42
 tomli; python_version < '3.11'

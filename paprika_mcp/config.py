@@ -12,6 +12,7 @@ except ModuleNotFoundError:  # Python < 3.11
 CONFIG_DIR = Path.home() / "Library" / "Application Support" / "paprika-mcp"
 CONFIG_FILE = CONFIG_DIR / "config.toml"
 TOKEN_CACHE_FILE = CONFIG_DIR / ".paprika_token.json"
+RECIPE_INDEX_FILE = CONFIG_DIR / "recipe_index.json"
 
 
 @dataclass
@@ -75,3 +76,8 @@ def get_settings(overrides: Optional[Dict[str, str]] = None) -> Settings:
 def token_cache_path() -> Path:
     ensure_config_dir()
     return TOKEN_CACHE_FILE
+
+
+def recipe_index_path() -> Path:
+    ensure_config_dir()
+    return RECIPE_INDEX_FILE

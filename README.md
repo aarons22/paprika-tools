@@ -48,6 +48,9 @@ paprika recipes listRecipes              # all recipes as {uid, hash} pairs
 paprika recipes getRecipe <uid>          # full recipe details
 paprika recipes upsertRecipe <uid>       # create or update a recipe (gzip multipart)
 
+paprika cookbooks listCookbooks           # list Paprika 4 cookbooks
+paprika cookbooks createCookbook <name>   # create a cookbook (optional --order-flag)
+
 paprika categories listCategories        # all recipe categories
 
 paprika grocerylists listGroceryLists    # all grocery lists
@@ -57,10 +60,22 @@ paprika groceries createGroceryItems     # add or update grocery items (gzip mul
 paprika meals listMealPlans              # full meal calendar
 paprika meals createMealPlans            # add or update meal plan entries (gzip multipart)
 
+paprika menus listMenus                   # reusable saved menus
+paprika menus createMenus                 # add or update menus (gzip multipart)
+paprika menuitems listMenuItems            # items across all saved menus
+paprika menuitems createMenuItems          # add or update menu items (gzip multipart)
+
 paprika pantry listPantryItems           # pantry inventory
+paprika pantrylocations listPantryLocations # Paprika 4 pantry locations
+paprika recipesearches listSavedSearches  # saved advanced searches
+paprika recipesearches saveSavedSearch <name> --rules-file rules.json
 
 paprika status getSyncStatus             # change counters for all resource types
 ```
+
+Full recipe responses include `cookbook_uid`. When updating a recipe through
+`upsertRecipe`, include that field in the full recipe object to retain its
+cookbook assignment.
 
 ### Output & global flags
 
@@ -121,37 +136,96 @@ $HOME/.local/bin/paprika-mcp --help
 |------|-------------|
 | `get_sync_status` | Get change counters for all resource types |
 | `list_recipes` | List all recipes as lightweight `{uid, hash}` pairs |
+| `list_cookbook_recipes(cookbook_uid, category?, name_query?, ...)` | Browse indexed recipe summaries in a cookbook |
 | `get_recipe(uid)` | Get full recipe details by UID |
-| `list_categories` | List all recipe categories |
+| `list_cookbooks` | List cookbooks with UIDs and default status |
+| `create_cookbook(name, order_flag?)` | Create a non-default cookbook |
+| `list_categories(cookbook_uid?)` | List categories across all cookbooks or within one cookbook |
+| `list_pantry_locations` | List pantry locations |
+| `list_pantry_items(location_uid?, include_out_of_stock?)` | List pantry items, optionally by location |
+| `list_saved_searches` | List saved advanced searches |
+| `save_saved_search(name, rules, sort_order?, order_flag?, uid?)` | Create or update a saved advanced search |
 | `list_grocery_lists` | List all grocery lists |
 | `list_grocery_items(list_uid, include_checked?)` | List grocery items for a specific list |
 | `list_meal_plans(start_date?, end_date?)` | List meal plan entries, optionally filtered by date |
 | `get_meals_for_date(date)` | Get meal plan entries for a specific date |
+| `list_menus` | List reusable saved menus |
+| `list_menu_items(menu_uid?)` | List saved-menu items, optionally filtered by menu |
+| `create_menu(name, days, ...)` | Create a reusable saved menu |
+| `add_menu_item(menu_uid, name, day, ...)` | Add a recipe or text-only item to a menu |
 | `add_grocery_item(list_uid, name, ...)` | Add a grocery item to a specific list |
+
+### Remote server (claude.ai connector)
+
+`paprika_remote.py:mcp` (which loads `paprika_mcp/remote.py`) is a hosted variant for FastMCP Cloud / Prefect Horizon that you add in claude.ai as a custom connector. It currently exposes one tool, `get_sync_status`.
+
+**No Paprika credentials are stored on the server.** On connect, claude.ai opens a sign-in page that the server itself serves. You enter your Paprika email and password, the server exchanges them for a Paprika token and discards the password, and the token travels sealed (encrypted) inside the OAuth access token claude.ai holds. Nothing is persisted server-side. Every OAuth artifact is sealed with one server key, so rotating `PAPRIKA_MCP_SECRET` revokes all connections.
+
+Sign-in attempts are rate limited (per IP, per email, and overall), so the login page can't be used to test stolen Paprika passwords in bulk.
+
+#### Use the hosted instance (no setup)
+
+If you don't want to host your own, you're welcome to use mine. In claude.ai: Settings → Connectors → Add custom connector, set the URL to **`https://paprika-mcp.fastmcp.app/mcp`**, name it something like "Unofficial Paprika MCP", then Connect and sign in with your Paprika account.
+
+Before you do, understand what you're trusting:
+- **Your password passes through my server.** It's sent once to Paprika to get a token and is never stored or logged by this code. Still, you're trusting that the deployed server runs this repository's code. If that isn't acceptable, host your own (below). It takes a few minutes.
+- **The hosting platform logs MCP requests.** FastMCP Cloud / Horizon keeps request and response logs for tool calls, so as the operator I can see the results of the tools you run. The sign-in page itself isn't an MCP request.
+- **Best effort, unofficial.** This isn't affiliated with or endorsed by Paprika. It uses Paprika's undocumented API, which can change or break at any time, and the hosted instance comes with no uptime or support guarantees.
+- **Disconnecting.** Remove the connector in claude.ai to stop using it, and claude.ai discards its copy of your token. The server can't revoke an individual user's tokens, only everyone's at once by rotating its key.
+
+#### Host your own
+
+Environment variables:
+
+| Variable | Value |
+|----------|-------|
+| `PAPRIKA_MCP_SECRET` | At least 32 random characters, e.g. `python -c "import secrets; print(secrets.token_urlsafe(48))"` |
+| `PAPRIKA_MCP_BASE_URL` | The server's public URL, e.g. `https://paprika-mcp.fastmcp.app` |
+
+Deploy on FastMCP Cloud / Horizon:
+1. Create a hosted server from this repo, entrypoint `paprika_remote.py:mcp`, dependencies `pyproject.toml`.
+2. Set the auth mode to **passthrough**. The server runs its own OAuth, so the gateway sign-in must not sit in front of it.
+3. Add the two secrets above and deploy.
+4. In claude.ai: Settings → Connectors → Add custom connector → `https://<server>.fastmcp.app/mcp`, then Connect and sign in with Paprika.
+
+Run it locally:
+
+```bash
+PAPRIKA_MCP_SECRET=$(python -c "import secrets; print(secrets.token_urlsafe(48))") \
+PAPRIKA_MCP_BASE_URL=http://localhost:8000 \
+fastmcp run paprika_remote.py:mcp --transport http --port 8000
+```
 
 ### Config & Logs
 
 - Config: `~/Library/Application Support/paprika-mcp/config.toml`
 - Token cache: `~/Library/Application Support/paprika-mcp/.paprika_token.json`
+- Recipe index: `~/Library/Application Support/paprika-mcp/recipe_index.json`
 - Stdout log: `~/Library/Logs/paprika-mcp.out.log`
 - Stderr log: `~/Library/Logs/paprika-mcp.err.log`
 
 ### Notes
 
-- Mostly read-only; `add_grocery_item` is the only write tool
+- Write tools support grocery items, reusable saved menus, cookbooks, and saved searches
 - The Paprika API is unofficial and undocumented; see [`API_REFERENCE.md`](./API_REFERENCE.md) for details
 - Tokens are cached on disk and refreshed automatically on 401
+- `list_cookbook_recipes` builds a local summary index on first use because Paprika lists only recipe UID/hash pairs. The first call fetches every recipe detail and may take a while; later calls fetch only changed hashes. It retries HTTP 429 responses, saves partial progress if the build is interrupted, and paginates results.
+- Saved-search rules are passed as a JSON object in MCP and as a JSON file in the CLI. The CLI uses `--uid` to update an existing search. See [`API_REFERENCE.md`](./API_REFERENCE.md) for a rule-tree example.
 
 ---
 
 ## OpenAPI Spec
 
-`openapi.yaml` is the authoritative machine-readable definition of the Paprika API. It covers authentication, recipes, categories, grocery lists and items, meal plans, pantry, and sync status.
+`openapi.yaml` is the authoritative machine-readable definition of the Paprika API. It covers authentication, recipes, cookbooks, categories, grocery lists and items, meal plans, reusable saved menus, pantry and pantry locations, saved searches, and sync status. Cookbooks, pantry locations, and saved searches use Paprika's v3 sync endpoints.
 
 Use it with any OpenAPI-compatible tooling — code generators, HTTP clients, documentation renderers, or to regenerate the CLI:
 
 ```bash
 go install github.com/theaiteam-dev/commandspec@latest
 commandspec validate --schema ./openapi.yaml
-commandspec init --schema ./openapi.yaml --name paprika --output-dir ./paprika
+commandspec update --schema ./openapi.yaml --name paprika --output ./paprika
 ```
+
+CommandSpec currently generates Paprika 4 commands against the v2 base URL;
+`paprika/cmd/cookbooks.go` and `paprika/cmd/v3_read.go` contain the v3-aware commands. Follow the
+post-generation fixes in [`AGENTS.md`](./AGENTS.md) after updating the CLI.

@@ -2,6 +2,7 @@ import base64
 import gzip
 import json
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -10,15 +11,53 @@ import httpx
 BASE_URL = "https://www.paprikaapp.com/api"
 
 
-class PaprikaClient:
-    """HTTP client for the Paprika Recipe Manager API."""
+class PaprikaAuthError(RuntimeError):
+    """Raised when a token-only client's Paprika token is rejected."""
 
-    def __init__(self, email: str, password: str, token_cache_path: Path | None = None) -> None:
+
+class PaprikaClient:
+    """HTTP client for the Paprika Recipe Manager API.
+
+    Construct with ``email``/``password`` (local mode: logs in on demand and
+    re-authenticates on 401) or with ``token`` alone (remote mode: uses a
+    pre-issued Paprika token and never sees credentials).
+    """
+
+    def __init__(
+        self,
+        email: str | None = None,
+        password: str | None = None,
+        token_cache_path: Path | None = None,
+        token: str | None = None,
+    ) -> None:
+        if token is None and not (email and password):
+            raise ValueError("PaprikaClient needs either email/password or a token")
         self.email = email
         self.password = password
-        self._token: Optional[str] = None
+        self._token: Optional[str] = token
         self._token_cache_path = token_cache_path
-        self._load_cached_token()
+        if token is None:
+            self._load_cached_token()
+
+    @property
+    def _has_credentials(self) -> bool:
+        return bool(self.email and self.password)
+
+    @staticmethod
+    def login(email: str, password: str) -> str:
+        """Exchange Paprika credentials for a bearer token (V1 Basic Auth + form data)."""
+        credentials = base64.b64encode(f"{email}:{password}".encode()).decode()
+        response = httpx.post(
+            f"{BASE_URL}/v1/account/login/",
+            headers={
+                "Authorization": f"Basic {credentials}",
+                "Content-Type": "application/x-www-form-urlencoded",
+            },
+            data={"email": email, "password": password},
+            timeout=30,
+        )
+        response.raise_for_status()
+        return response.json()["result"]["token"]
 
     def _load_cached_token(self) -> None:
         if not self._token_cache_path:
@@ -46,19 +85,12 @@ class PaprikaClient:
             return
 
     def _authenticate(self) -> str:
-        """Obtain a bearer token using V1 Basic Auth + form data login."""
-        credentials = base64.b64encode(f"{self.email}:{self.password}".encode()).decode()
-        response = httpx.post(
-            f"{BASE_URL}/v1/account/login/",
-            headers={
-                "Authorization": f"Basic {credentials}",
-                "Content-Type": "application/x-www-form-urlencoded",
-            },
-            data={"email": self.email, "password": self.password},
-            timeout=30,
-        )
-        response.raise_for_status()
-        self._token = response.json()["result"]["token"]
+        """Obtain a bearer token using the stored email/password."""
+        if not self._has_credentials:
+            raise PaprikaAuthError(
+                "Paprika session expired or was revoked; reconnect the Paprika connector."
+            )
+        self._token = self.login(self.email, self.password)  # type: ignore[arg-type]
         self._save_cached_token(self._token)
         return self._token
 
@@ -94,6 +126,11 @@ class PaprikaClient:
             content = gzip.decompress(content)
         return json.loads(content)
 
+    def _post_gzip_array(self, path: str, items: list[dict]) -> dict:
+        """POST a gzip-compressed JSON array as Paprika multipart data."""
+        payload = gzip.compress(json.dumps(items).encode("utf-8"))
+        return self._request("POST", path, files={"data": ("data", payload)})
+
     # --- Public API methods ---
 
     def get_sync_status(self) -> dict:
@@ -108,9 +145,69 @@ class PaprikaClient:
         """Return full details for a single recipe by UID."""
         return self._request("GET", f"/v2/sync/recipe/{uid}/")["result"]
 
+    def list_cookbooks(self) -> list[dict]:
+        """Return cookbooks, including their UIDs and default status."""
+        return self._request("GET", "/v3/sync/cookbooks/")["result"]
+
+    def create_cookbook(self, name: str, order_flag: int = 0) -> dict:
+        """Create a cookbook and return its generated UID and sync result."""
+        if not name.strip():
+            raise ValueError("name must not be empty")
+        cookbook = {
+            "uid": str(uuid.uuid4()),
+            "name": name.strip(),
+            "order_flag": order_flag,
+            "is_default": False,
+            "shared_uid": None,
+            "owner_uid": None,
+            "shared_name": None,
+            "created": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        response = self._post_gzip_array("/v3/sync/cookbooks/", [cookbook])
+        if response.get("result") is not True:
+            raise RuntimeError(f"Paprika did not accept cookbook creation: {response!r}")
+        return {"result": response.get("result"), "cookbook": cookbook}
+
     def list_categories(self) -> list:
         """Return all recipe categories."""
         return self._request("GET", "/v2/sync/categories/")["result"]
+
+    def list_pantry_locations(self) -> list[dict]:
+        """Return Paprika 4 pantry locations."""
+        return self._request("GET", "/v3/sync/pantrylocations/")["result"]
+
+    def list_pantry_items(self) -> list[dict]:
+        """Return pantry items, including location and stock metadata."""
+        return self._request("GET", "/v3/sync/pantry/")["result"]
+
+    def list_saved_searches(self) -> list[dict]:
+        """Return Paprika 4 saved advanced searches."""
+        return self._request("GET", "/v3/sync/recipesearches/")["result"]
+
+    def save_saved_search(
+        self,
+        name: str,
+        rules: dict,
+        sort_order: int = 0,
+        order_flag: int = 0,
+        uid: str | None = None,
+    ) -> dict:
+        """Create or update a saved advanced search."""
+        if not name.strip():
+            raise ValueError("name must not be empty")
+        if not isinstance(rules, dict) or rules.get("match") not in ("all", "any") or not isinstance(rules.get("nodes"), list):
+            raise ValueError("rules must contain match ('all' or 'any') and nodes (list)")
+        search = {
+            "uid": uid or str(uuid.uuid4()).upper(),
+            "name": name.strip(),
+            "order_flag": order_flag,
+            "sort_order": sort_order,
+            "rules": json.dumps(rules),
+        }
+        response = self._post_gzip_array("/v3/sync/recipesearches/", [search])
+        if response.get("result") is not True:
+            raise RuntimeError(f"Paprika did not accept saved search: {response!r}")
+        return {"result": True, "saved_search": search}
 
     def list_grocery_lists(self) -> list:
         """Return all grocery lists."""
@@ -123,6 +220,64 @@ class PaprikaClient:
     def list_meal_plans(self) -> list:
         """Return all meal plan entries."""
         return self._request("GET", "/v2/sync/meals/")["result"]
+
+    def list_menus(self) -> list:
+        """Return all saved menus."""
+        return self._request("GET", "/v2/sync/menus/")["result"]
+
+    def list_menu_items(self) -> list:
+        """Return all items across all saved menus."""
+        return self._request("GET", "/v2/sync/menuitems/")["result"]
+
+    def create_menu(
+        self,
+        name: str,
+        days: int,
+        notes: str = "",
+        order_flag: int = 0,
+    ) -> dict:
+        """Create a saved menu and return its generated fields."""
+        if days < 1:
+            raise ValueError("days must be at least 1")
+        menu = {
+            "uid": str(uuid.uuid4()).upper(),
+            "name": name,
+            "notes": notes,
+            "days": days,
+            "order_flag": order_flag,
+            "deleted": False,
+        }
+        response = self._post_gzip_array("/v2/sync/menus/", [menu])
+        return {"result": response.get("result"), "menu": menu}
+
+    def create_menu_item(
+        self,
+        menu_uid: str,
+        name: str,
+        day: int,
+        recipe_uid: str | None = None,
+        order_flag: int = 0,
+        type_uid: str = "",
+        scale: str | None = None,
+        is_ingredient: bool = False,
+    ) -> dict:
+        """Create an item in a saved menu and return its generated fields."""
+        if day < 1:
+            raise ValueError("day must be at least 1")
+        item = {
+            "uid": str(uuid.uuid4()).upper(),
+            "menu_uid": menu_uid,
+            "recipe_uid": recipe_uid,
+            "name": name,
+            "day": day,
+            "order_flag": order_flag,
+            "type_uid": type_uid,
+            "scale": scale,
+            "is_ingredient": is_ingredient,
+            "deleted": False,
+        }
+        response = self._post_gzip_array("/v2/sync/menuitems/", [item])
+        return {"result": response.get("result"), "menu_item": item}
 
     def create_grocery_item(
         self,
@@ -151,9 +306,4 @@ class PaprikaClient:
             "separate": separate,
             "list_uid": list_uid,
         }
-        payload = gzip.compress(json.dumps([item]).encode("utf-8"))
-        return self._request(
-            "POST",
-            "/v2/sync/groceries/",
-            files={"data": ("data", payload)},
-        )
+        return self._post_gzip_array("/v2/sync/groceries/", [item])

@@ -1,7 +1,7 @@
 openapi: "3.0.3"
 info:
   title: Paprika Recipe Manager API
-  version: "2.0.0"
+  version: "2.3.0"
   description: >
     Unofficial API for the Paprika Recipe Manager application.
     Documented from real API traffic (API_REFERENCE.md) and supplemented
@@ -24,9 +24,12 @@ info:
     experience; the default base URL already includes `/v2/sync` so the effective
     URL is identical.
 
+    **Paprika 4 note:** Cookbooks, pantry locations, and saved searches use
+    `/v3/sync/` endpoints. Most other documented sync endpoints use `/v2/sync/`.
+
 servers:
   - url: https://www.paprikaapp.com/api/v2/sync
-    description: Paprika sync API (all endpoints except authentication)
+    description: Default Paprika sync API; selected Paprika 4 paths override this with v3
 
 security:
   - bearerAuth: []
@@ -87,6 +90,15 @@ components:
             recipes:
               type: integer
               example: 42
+            cookbooks:
+              type: integer
+              description: Cookbook change counter.
+            pantrylocations:
+              type: integer
+              description: Pantry location change counter.
+            recipesearches:
+              type: integer
+              description: Saved advanced search change counter.
             categories:
               type: integer
               example: 5
@@ -186,6 +198,14 @@ components:
           description: Serving quantity (free text).
           default: ""
           example: "12 muffins"
+        servings_min:
+          type: number
+          nullable: true
+          description: Numeric lower serving bound used by Paprika 4 search and sorting.
+        servings_max:
+          type: number
+          nullable: true
+          description: Numeric upper serving bound used by Paprika 4 search and sorting.
         difficulty:
           type: string
           description: Recipe complexity level (free text).
@@ -195,16 +215,37 @@ components:
           description: Preparation duration (free text).
           default: ""
           example: "15 min"
+        prep_minutes:
+          type: number
+          nullable: true
+          description: Numeric preparation time in minutes for search and sorting.
         cook_time:
           type: string
           description: Cooking duration (free text).
           default: ""
           example: "25 min"
+        cook_minutes:
+          type: number
+          nullable: true
+          description: Numeric cooking time in minutes for search and sorting.
         total_time:
           type: string
           description: Total time (free text).
           default: ""
           example: "40 min"
+        total_minutes:
+          type: number
+          nullable: true
+          description: Numeric total time in minutes for search and sorting.
+        nutrition:
+          nullable: true
+          description: >
+            Paprika 4 structured Nutrition Facts. Sampled recipes returned null;
+            the non-null object shape has not yet been verified.
+        metadata_version:
+          type: integer
+          nullable: true
+          description: Paprika recipe metadata version; sampled recipes returned null.
         rating:
           type: integer
           description: Star rating. 0 = unrated, 1-5 = rated.
@@ -215,9 +256,16 @@ components:
           type: array
           items:
             type: string
-          description: List of category names (not UIDs).
+          description: List of category names (not UIDs) within this recipe's cookbook.
           default: []
           example: ["Breakfast", "Baking"]
+        cookbook_uid:
+          type: string
+          nullable: true
+          description: >
+            UID of the cookbook containing the recipe. Observed as null for
+            recipes displayed in the default My Cookbook.
+          default: null
         source:
           type: string
           description: Attribution or source name.
@@ -310,6 +358,60 @@ components:
           type: boolean
           example: true
 
+    # --- Cookbooks (v3 sync API) ---
+    Cookbook:
+      type: object
+      required: [uid, name, created]
+      properties:
+        uid:
+          type: string
+          description: Cookbook UID. Generate a lowercase UUID4 for new cookbooks.
+        name:
+          type: string
+          description: Cookbook display name.
+        order_flag:
+          type: integer
+          description: Display ordering hint.
+          default: 0
+        is_default:
+          type: boolean
+          description: Whether this is the default cookbook.
+          default: false
+        shared_uid:
+          type: string
+          nullable: true
+          description: Shared cookbook identifier, when applicable.
+        owner_uid:
+          type: string
+          nullable: true
+          description: Shared cookbook owner identifier, when applicable.
+        shared_name:
+          type: string
+          nullable: true
+          description: Shared cookbook display name, when applicable.
+        created:
+          type: string
+          description: Creation timestamp in UTC (`YYYY-MM-DD HH:MM:SS`); include when creating.
+
+    CookbookListResult:
+      type: object
+      properties:
+        result:
+          type: array
+          items:
+            $ref: '#/components/schemas/Cookbook'
+
+    CookbookUploadBody:
+      type: object
+      description: >
+        Multipart form upload. The data field contains a gzip-compressed JSON
+        array of cookbook objects.
+      required: [data]
+      properties:
+        data:
+          type: string
+          format: binary
+
     # --- Categories ---
     Category:
       type: object
@@ -318,6 +420,12 @@ components:
           type: string
           description: Category unique identifier.
           example: "CAT-UID-1"
+        cookbook_uid:
+          type: string
+          nullable: true
+          description: >
+            UID of the containing cookbook. Observed as null for categories
+            in the default cookbook.
         name:
           type: string
           example: "Breakfast"
@@ -531,38 +639,228 @@ components:
           format: binary
           description: Gzip-compressed JSON array of MealPlan objects.
 
-    # --- Pantry ---
-    PantryItem:
+    # --- Menus ---
+    Menu:
       type: object
-      description: Pantry inventory item (endpoint confirmed from database schema analysis).
+      required: [uid, name, days]
       properties:
         uid:
           type: string
-          description: Uppercase UUID4 identifier.
-          example: "PANTRY-UID-1"
+          description: Uppercase UUID4, client-generated for new menus.
+          example: "1932CE67-13FD-4147-9AB1-1266026182A4"
         name:
           type: string
-          example: "olive oil"
-        ingredient:
+          description: Menu display name.
+          example: "Weeknight Dinners"
+        notes:
           type: string
-          description: Lowercase canonical ingredient name.
-          example: "olive oil"
-        quantity:
-          type: string
-          description: Quantity on hand (free text).
+          description: Free-text notes for the menu.
           default: ""
-        purchased:
-          type: boolean
-          description: Whether the item has been purchased/acquired.
-          default: false
-        aisle:
-          type: string
-          description: Aisle assignment.
-          default: ""
+        days:
+          type: integer
+          minimum: 1
+          description: Number of days displayed by the menu.
+          example: 5
         order_flag:
           type: integer
           description: Display ordering hint.
           default: 0
+        deleted:
+          type: boolean
+          description: Soft-delete flag used when updating a menu.
+          default: false
+
+    MenuListResult:
+      type: object
+      properties:
+        result:
+          type: array
+          items:
+            $ref: '#/components/schemas/Menu'
+
+    MenuUploadBody:
+      type: object
+      description: >
+        Multipart form upload for creating or updating menus. The `data` field
+        must contain a gzip-compressed JSON array of Menu objects. Client must
+        generate a new UUID4 (uppercase) for each new menu.
+      required: [data]
+      properties:
+        data:
+          type: string
+          format: binary
+          description: Gzip-compressed JSON array of Menu objects.
+
+    MenuItem:
+      type: object
+      required: [uid, menu_uid, name, day]
+      properties:
+        uid:
+          type: string
+          description: Uppercase UUID4, client-generated for new menu items.
+          example: "A2EC7925-1CFD-4150-9C32-49124F5395E2"
+        menu_uid:
+          type: string
+          description: UID of the menu containing this item.
+          example: "1932CE67-13FD-4147-9AB1-1266026182A4"
+        recipe_uid:
+          type: string
+          nullable: true
+          description: UID of the associated recipe, or null for a text-only item.
+          default: null
+        name:
+          type: string
+          description: Menu item display name.
+          example: "Grilled Chicken"
+        day:
+          type: integer
+          minimum: 1
+          description: One-based day position within the menu.
+          example: 1
+        order_flag:
+          type: integer
+          description: Display order within the same day.
+          default: 0
+        type_uid:
+          type: string
+          description: Paprika meal-type UID, such as the account's Dinner type.
+          default: ""
+        scale:
+          type: string
+          nullable: true
+          description: Serving size adjustment factor.
+          default: null
+        is_ingredient:
+          type: boolean
+          description: Whether this is an ingredient entry rather than a full recipe.
+          default: false
+        deleted:
+          type: boolean
+          description: Soft-delete flag used when updating a menu item.
+          default: false
+
+    MenuItemListResult:
+      type: object
+      properties:
+        result:
+          type: array
+          items:
+            $ref: '#/components/schemas/MenuItem'
+
+    MenuItemUploadBody:
+      type: object
+      description: >
+        Multipart form upload for creating or updating menu items. The `data`
+        field must contain a gzip-compressed JSON array of MenuItem objects.
+        Client must generate a new UUID4 (uppercase) for each new item.
+      required: [data]
+      properties:
+        data:
+          type: string
+          format: binary
+          description: Gzip-compressed JSON array of MenuItem objects.
+
+    # --- Pantry ---
+    PantryItem:
+      type: object
+      description: Pantry inventory item observed in the v3 sync API.
+      properties:
+        uid:
+          type: string
+          description: Item identifier.
+        ingredient:
+          type: string
+          description: Ingredient name.
+        quantity:
+          type: string
+          nullable: true
+          description: Quantity on hand (free text).
+        aisle:
+          type: string
+          nullable: true
+          description: Aisle name.
+        aisle_uid:
+          type: string
+          nullable: true
+          description: Aisle UID.
+        location_uid:
+          type: string
+          nullable: true
+          description: Pantry location UID; null for the default location.
+        notes:
+          type: string
+          nullable: true
+          description: Item notes.
+        purchase_date:
+          type: string
+          nullable: true
+          description: Purchase timestamp.
+        expiration_date:
+          type: string
+          nullable: true
+          description: Expiration timestamp.
+        has_expiration:
+          type: boolean
+          description: Whether an expiration date is set.
+        in_stock:
+          type: boolean
+          description: Whether the item is currently in stock.
+
+    PantryLocation:
+      type: object
+      properties:
+        uid:
+          type: string
+        name:
+          type: string
+        order_flag:
+          type: integer
+        is_default:
+          type: boolean
+
+    PantryLocationListResult:
+      type: object
+      properties:
+        result:
+          type: array
+          items:
+            $ref: '#/components/schemas/PantryLocation'
+
+    SavedSearch:
+      type: object
+      required: [uid, name, rules, sort_order, order_flag]
+      properties:
+        uid:
+          type: string
+          description: Saved-search UID; generate uppercase UUID4 for new searches.
+        name:
+          type: string
+        rules:
+          type: string
+          description: JSON-encoded rule tree with match and nodes fields.
+        sort_order:
+          type: integer
+          description: Search result sort order.
+        order_flag:
+          type: integer
+          description: Saved-search display order.
+
+    SavedSearchListResult:
+      type: object
+      properties:
+        result:
+          type: array
+          items:
+            $ref: '#/components/schemas/SavedSearch'
+
+    SavedSearchUploadBody:
+      type: object
+      description: Gzip-compressed JSON array of SavedSearch objects in multipart field data.
+      required: [data]
+      properties:
+        data:
+          type: string
+          format: binary
 
     PantryListResult:
       type: object
@@ -716,14 +1014,53 @@ paths:
               schema:
                 $ref: '#/components/schemas/BoolResult'
 
+  # --- Cookbooks (v3 sync API) ---
+  /cookbooks/:
+    servers:
+      - url: https://www.paprikaapp.com/api/v3/sync
+    get:
+      operationId: listCookbooks
+      summary: List cookbooks
+      description: Returns cookbook UIDs, names, order, and default status.
+      tags: [cookbooks]
+      responses:
+        "200":
+          description: Cookbooks.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CookbookListResult'
+    post:
+      operationId: createCookbooks
+      summary: Create cookbooks
+      description: >
+        Sends a gzip-compressed JSON array of cookbook objects as multipart
+        field data. Generate a new lowercase UUID4 and include `created` for
+        each new cookbook.
+      tags: [cookbooks]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/CookbookUploadBody'
+      responses:
+        "200":
+          description: Cookbooks accepted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BoolResult'
+
   # --- Categories ---
   /categories/:
     get:
       operationId: listCategories
       summary: List all recipe categories
       description: >
-        Returns all recipe categories. The `categories` field on a Recipe
-        contains category names (strings), not these UIDs.
+        Returns categories across all cookbooks, with `cookbook_uid` identifying
+        their cookbook. The `categories` field on a Recipe contains category
+        names (strings) within its cookbook, not these UIDs.
       tags: [categories]
       responses:
         "200":
@@ -839,14 +1176,91 @@ paths:
               schema:
                 $ref: '#/components/schemas/BoolResult'
 
+  # --- Menus ---
+  /menus/:
+    get:
+      operationId: listMenus
+      summary: List saved menus
+      description: Returns all saved menus, including their day counts and display order.
+      tags: [menus]
+      responses:
+        "200":
+          description: List of all saved menus.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MenuListResult'
+
+    post:
+      operationId: createMenus
+      summary: Create or update saved menus
+      description: >
+        Creates or updates one or more saved menus. The request body must be a
+        gzip-compressed JSON array of Menu objects sent as multipart/form-data.
+        Client must generate an uppercase UUID4 for each new menu.
+      tags: [menus]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/MenuUploadBody'
+      responses:
+        "200":
+          description: Menus created or updated successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BoolResult'
+
+  /menuitems/:
+    get:
+      operationId: listMenuItems
+      summary: List saved menu items
+      description: >
+        Returns all items across all saved menus. Join items to menus using
+        `menu_uid`; `recipe_uid` is null for text-only entries.
+      tags: [menus]
+      responses:
+        "200":
+          description: List of all saved menu items.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MenuItemListResult'
+
+    post:
+      operationId: createMenuItems
+      summary: Create or update saved menu items
+      description: >
+        Creates or updates one or more menu items. The request body must be a
+        gzip-compressed JSON array of MenuItem objects sent as multipart/form-data.
+        Client must generate an uppercase UUID4 for each new item and provide
+        the containing menu's `menu_uid`.
+      tags: [menus]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/MenuItemUploadBody'
+      responses:
+        "200":
+          description: Menu items created or updated successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BoolResult'
+
   # --- Pantry ---
   /pantry/:
     get:
       operationId: listPantryItems
       summary: List pantry inventory items
       description: >
-        Returns all pantry inventory items. Endpoint confirmed from database
-        schema analysis (github.com/johnwbyrd/kappari).
+        Returns all pantry inventory items, including their location UID,
+        notes, dates, and stock status. Both v2 and v3 sync endpoints returned
+        this shape in live read-only checks.
       tags: [pantry]
       responses:
         "200":
@@ -856,6 +1270,60 @@ paths:
               schema:
                 $ref: '#/components/schemas/PantryListResult'
 
+  /pantrylocations/:
+    servers:
+      - url: https://www.paprikaapp.com/api/v3/sync
+    get:
+      operationId: listPantryLocations
+      summary: List pantry locations
+      description: Returns location UIDs, names, order, and default status.
+      tags: [pantry]
+      responses:
+        "200":
+          description: Pantry locations.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PantryLocationListResult'
+
+  /recipesearches/:
+    servers:
+      - url: https://www.paprikaapp.com/api/v3/sync
+    get:
+      operationId: listSavedSearches
+      summary: List saved advanced recipe searches
+      description: >
+        Returns saved advanced searches, including JSON-encoded rule trees.
+      tags: [recipes]
+      responses:
+        "200":
+          description: Saved searches.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SavedSearchListResult'
+    post:
+      operationId: saveSavedSearches
+      summary: Create or update saved searches
+      description: >
+        Send a gzip-compressed JSON array of saved-search objects in multipart
+        field data. Generate an uppercase UUID4 for new searches; reuse the
+        existing UID to update one.
+      tags: [recipes]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/SavedSearchUploadBody'
+      responses:
+        "200":
+          description: Searches accepted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BoolResult'
+
 tags:
   - name: account
     description: Authentication and account management
@@ -863,11 +1331,15 @@ tags:
     description: Sync status and change detection
   - name: recipes
     description: Recipe management (two-step fetch pattern)
+  - name: cookbooks
+    description: Paprika 4 cookbooks
   - name: categories
     description: Recipe category management
   - name: groceries
     description: Grocery lists and items
   - name: meals
     description: Meal planning
+  - name: menus
+    description: Reusable saved menus and their items
   - name: pantry
     description: Pantry inventory management

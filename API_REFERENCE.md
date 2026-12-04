@@ -13,9 +13,10 @@ For high-level implementation patterns and sync logic, refer to `./CLAUDE.md`.
 - **HTTP Basic Auth + Form Data**: Unique authentication pattern
 - **Gzip Response Handling**: Some responses compressed, some not
 - **No True Deletion**: Only soft delete via `purchased=True` (groceries) or `in_trash=True` (recipes)
-- **Client UUID Generation**: Must generate UUID4 (uppercase) for new items
+- **Client UUID Generation**: Generate UUID4 identifiers for new items; cookbook UIDs are lowercase in the verified Paprika 4 payload
 - **Two-Step Recipe Fetch**: List endpoint returns only `{uid, hash}` pairs; must fetch each recipe individually
 - **Hash-Based Change Detection**: Compare recipe hashes to detect changes without downloading full data
+- **Paprika 4 Cookbooks**: Recipes include `cookbook_uid`; cookbook sync uses `/v3/sync/cookbooks/`
 
 ### Skylight Key Findings
 - **Individual Deletion Broken**: Standard REST DELETE /items/{id} non-functional
@@ -33,15 +34,31 @@ to the underlying API. Meal-plan writes are intentionally not exposed.
 
 **Read helpers:**
 - `get_meals_for_date(date)` - Return meal plan entries for a specific `YYYY-MM-DD` date with `meal_type_name` added.
+- `list_menus()` - Return all reusable saved menus.
+- `list_cookbooks()` - Return cookbook UIDs, names, and default status.
+- `list_cookbook_recipes(cookbook_uid, category?, name_query?, include_trash?, limit?, offset?)` - Browse a hash-aware local summary index; first call fetches every recipe detail.
+- `list_pantry_locations()` and `list_pantry_items(location_uid?, include_out_of_stock?)` - Browse pantry locations and items.
+- `list_saved_searches()` - Return saved advanced searches as raw records.
+- `list_menu_items(menu_uid?)` - Return saved-menu items, optionally filtered by menu UID.
 
 **Writes (limited):**
 - `add_grocery_item(list_uid, name, quantity?, instruction?, purchased?, ingredient?, order_flag?, separate?, recipe_uid?)`
   - `list_uid` is required.
   - `ingredient` defaults to `name.lower()` when omitted.
   - `aisle` is always sent as an empty string to allow Paprika auto-assignment.
+- `create_menu(name, days, notes?, order_flag?)`
+- `create_cookbook(name, order_flag?)`
+- `save_saved_search(name, rules, sort_order?, order_flag?, uid?)`
+- `add_menu_item(menu_uid, name, day, recipe_uid?, order_flag?, type_uid?, scale?, is_ingredient?)`
 
 **Core read tools:**
-- `get_sync_status`, `list_recipes`, `get_recipe`, `list_categories`, `list_grocery_lists`, `list_grocery_items`, `list_meal_plans`
+- `get_sync_status`, `list_recipes`, `list_cookbook_recipes`, `get_recipe`, `list_cookbooks`, `list_categories(cookbook_uid?)`, `list_pantry_locations`, `list_pantry_items`, `list_saved_searches`, `list_grocery_lists`, `list_grocery_items`, `list_meal_plans`, `list_menus`, `list_menu_items`
+
+**Remote server (`paprika_mcp/remote.py`):**
+- Hosted variant for claude.ai connectors. It exposes only `get_sync_status` for now.
+- Auth is per user. The server is its own OAuth 2.1 authorization server: dynamic client registration, PKCE, and a `/login` page that calls `POST /v1/account/login/` and discards the password. The resulting Paprika token is sealed into the access and refresh tokens. No credentials or tokens are stored server-side.
+- A rejected Paprika token surfaces as "reconnect the Paprika connector" instead of re-authenticating.
+- `/login` attempts are rate limited in memory with 15-minute sliding windows: 10 per client IP, 5 failed attempts per email, and 120 overall. A blocked attempt returns HTTP 429 and never reaches Paprika.
 
 **CLI update helper:**
 - `paprika-mcp update` pulls the latest git changes, reinstalls the package, and restarts the LaunchAgent if installed.
@@ -338,6 +355,165 @@ data: <gzip-compressed JSON array>
 
 ---
 
+### Reusable Saved Menus
+
+Saved menus are reusable, multi-day collections separate from dated meal-plan
+entries. Fetch menus and menu items independently, then join them using
+`MenuItem.menu_uid = Menu.uid`.
+
+#### Get All Menus
+
+```http
+GET /v2/sync/menus/
+Authorization: Bearer <token>
+```
+
+```json
+{
+  "result": [
+    {
+      "uid": "1932CE67-13FD-4147-9AB1-1266026182A4",
+      "name": "Weeknight Dinners",
+      "notes": "",
+      "days": 5,
+      "order_flag": 8
+    }
+  ]
+}
+```
+
+#### Get All Menu Items
+
+```http
+GET /v2/sync/menuitems/
+Authorization: Bearer <token>
+```
+
+```json
+{
+  "result": [
+    {
+      "uid": "A2EC7925-1CFD-4150-9C32-49124F5395E2",
+      "menu_uid": "1932CE67-13FD-4147-9AB1-1266026182A4",
+      "recipe_uid": "07975578-DE1A-42AB-B184-6E8FCB9AB753",
+      "name": "Grilled Chicken",
+      "day": 1,
+      "order_flag": 0,
+      "type_uid": "216713D08860CFA0D9787EA5C6CEBC8A8F5B73777F91C904853AC234BB9DF642",
+      "scale": null,
+      "is_ingredient": false
+    }
+  ]
+}
+```
+
+`recipe_uid` may be null for text-only entries. `day` is one-based.
+
+#### Create or Update Menus
+
+```http
+POST /v2/sync/menus/
+Authorization: Bearer <token>
+Content-Type: multipart/form-data
+
+data: <gzip-compressed JSON array>
+```
+
+```json
+[
+  {
+    "uid": "CLIENT-GENERATED-UPPERCASE-UUID",
+    "name": "Weeknight Dinners",
+    "notes": "",
+    "days": 5,
+    "order_flag": 0,
+    "deleted": false
+  }
+]
+```
+
+#### Create or Update Menu Items
+
+```http
+POST /v2/sync/menuitems/
+Authorization: Bearer <token>
+Content-Type: multipart/form-data
+
+data: <gzip-compressed JSON array>
+```
+
+```json
+[
+  {
+    "uid": "CLIENT-GENERATED-UPPERCASE-UUID",
+    "menu_uid": "CONTAINING-MENU-UID",
+    "recipe_uid": "RECIPE-UID-OR-NULL",
+    "name": "Grilled Chicken",
+    "day": 1,
+    "order_flag": 0,
+    "type_uid": "MEAL-TYPE-UID-OR-EMPTY-STRING",
+    "scale": null,
+    "is_ingredient": false,
+    "deleted": false
+  }
+]
+```
+
+**Notes (verified live 2026-09-08 against a real account):**
+
+1. Both list endpoints return JSON arrays under `result`.
+2. Both write endpoints accept gzip-compressed JSON arrays in multipart field `data`.
+3. Generate uppercase UUID4 identifiers for new menus and items.
+4. A menu item references its parent through `menu_uid` and may optionally reference a recipe through `recipe_uid`.
+5. The `menus` and `menuitems` values returned by `/status/` are change counters, not record counts.
+
+---
+
+### Cookbooks (Paprika 4)
+
+Cookbooks are separate from recipe categories. The recipe detail response has a
+nullable `cookbook_uid` linking to a cookbook's `uid`. Recipes shown in the
+default **My Cookbook** were observed with `cookbook_uid: null`, so clients
+should not assume every recipe has an explicit cookbook UID.
+Each cookbook has its own recipes and category hierarchy. The same category
+name may exist separately in more than one cookbook. When moving a recipe,
+Paprika can copy missing categories into the destination cookbook or move the
+recipe without those categories.
+
+#### List Cookbooks
+
+```http
+GET /v3/sync/cookbooks/
+Authorization: Bearer <token>
+```
+
+The response has a `result` array. A live default cookbook contained `uid`,
+`name`, `order_flag`, `is_default`, `shared_uid`, `owner_uid`, `shared_name`, and
+`created`. The three sharing fields were null for the default cookbook.
+
+#### Create a Cookbook
+
+```http
+POST /v3/sync/cookbooks/
+Authorization: Bearer <token>
+Content-Type: multipart/form-data
+
+data: <gzip-compressed JSON array>
+```
+
+The `create_cookbook` MCP tool and `paprika cookbooks createCookbook <name>`
+command generate a lowercase UUID4 and send a non-default cookbook object
+with a UTC creation timestamp:
+
+```json
+[{"uid":"client-generated-lowercase-uuid","name":"Weeknight Favorites","order_flag":0,"is_default":false,"shared_uid":null,"owner_uid":null,"shared_name":null,"created":"2026-11-09 18:30:00"}]
+```
+
+Verified live on 2026-11-09: a non-empty payload with these fields returned
+`{"result": true}` and the cookbook appeared in a subsequent GET. A recipe
+created with that cookbook's UID in `cookbook_uid` also read back with the
+same association.
+
 ### Recipes
 
 The recipe API uses a two-step sync pattern: a lightweight list endpoint returns `{uid, hash}` pairs for change detection, and individual recipe details must be fetched one at a time.
@@ -398,6 +574,7 @@ Authorization: Bearer <token>
     "total_time": "40 min",
     "rating": 5,
     "categories": ["Breakfast", "Baking"],
+    "cookbook_uid": null,
     "source": "New York Times",
     "source_url": "https://cooking.nytimes.com/recipes/...",
     "image_url": "",
@@ -430,12 +607,19 @@ Authorization: Bearer <token>
 | `notes` | `string` | `""` | Additional notes |
 | `nutritional_info` | `string` | `""` | Nutritional data |
 | `servings` | `string` | `""` | Serving quantity (free text) |
+| `servings_min`, `servings_max` | `number/null` | `null` | Paprika 4 numeric serving bounds for search and sorting |
 | `difficulty` | `string` | `""` | Recipe complexity level |
 | `prep_time` | `string` | `""` | Preparation duration |
+| `prep_minutes` | `number/null` | `null` | Numeric preparation minutes |
 | `cook_time` | `string` | `""` | Cooking duration |
+| `cook_minutes` | `number/null` | `null` | Numeric cooking minutes |
 | `total_time` | `string` | `""` | Total time |
+| `total_minutes` | `number/null` | `null` | Numeric total minutes |
+| `nutrition` | `unknown/null` | `null` | Structured Nutrition Facts; non-null shape not yet verified |
+| `metadata_version` | `int/null` | `null` | Recipe metadata version; sampled recipes returned null |
 | `rating` | `int` | `0` | Star rating (0=unrated, 1-5) |
 | `categories` | `list[string]` | `[]` | Category names |
+| `cookbook_uid` | `string/null` | `null` | UID of the containing cookbook; observed null for recipes in the default cookbook |
 | `source` | `string` | `""` | Attribution / source name |
 | `source_url` | `string` | `""` | Original recipe URL |
 | `image_url` | `string` | `""` | External image URL |
@@ -450,6 +634,10 @@ Authorization: Bearer <token>
 | `in_trash` | `bool` | `false` | Soft deletion flag |
 | `is_pinned` | `bool` | `false` | Quick access marker |
 | `scale` | `string/null` | `null` | Serving size adjustment factor |
+
+The new numeric and nutrition fields were present in 100 sampled live recipe
+responses but all were null, so their non-null types remain to be verified.
+`get_recipe` already returns these raw fields without transformation.
 
 #### Create/Update Recipe
 **Request:**
@@ -473,6 +661,7 @@ data: <gzip-compressed JSON recipe object>
 2. Send as `multipart/form-data` with field name `data`
 3. Client must generate UUID4 (uppercase) for new recipes
 4. Must include ALL fields — empty strings for unused text fields, `false` for booleans, `0` for rating, `[]` for categories
+   Preserve `cookbook_uid` when updating a Paprika 4 recipe so its cookbook assignment is retained.
 5. Update the `hash` field whenever recipe content changes (any 64-char hex string works)
 6. Do **NOT** use the bulk endpoint (`POST /v2/sync/recipes/`) for creating recipes — it returns 500 errors. Use the individual `/sync/recipe/{uid}/` endpoint instead
 
@@ -498,6 +687,19 @@ data: <gzip-compressed JSON with in_trash=true>
 
 This two-step approach minimizes bandwidth — most syncs only need the lightweight list, and full recipe data is only fetched when changes are detected.
 
+#### Cookbook-Aware Browsing
+
+The live `/v3/sync/recipes/` endpoint still returns only `{uid, hash}` pairs.
+Adding `cookbook_uid` as a query parameter did not filter the result. The MCP
+`list_cookbook_recipes` tool therefore keeps a local index at
+`~/Library/Application Support/paprika-mcp/recipe_index.json`. On first use it
+fetches every recipe detail to learn its cookbook, then refreshes only changed
+hashes on later calls. It stores summary fields, not ingredients or directions.
+The index file is written with mode 0600. The tool accepts a cookbook UID,
+optional category and name filters, and `limit`/`offset` pagination. The first
+build can take a while; HTTP 429 responses are retried, and successful results
+are saved if a build must be retried.
+
 ---
 
 ### Sync Status
@@ -514,6 +716,7 @@ Authorization: Bearer <token>
 {
   "result": {
     "recipes": 42,
+    "cookbooks": 1,
     "categories": 5,
     "meals": 12,
     "groceries": 8,
@@ -524,6 +727,8 @@ Authorization: Bearer <token>
     "menuitems": 0,
     "menus": 0,
     "pantry": 10,
+    "pantrylocations": 1,
+    "recipesearches": 0,
     "photos": 25,
     "bookmarks": 2
   }
@@ -536,6 +741,48 @@ Authorization: Bearer <token>
 - Compare against previously stored values to detect which types need re-syncing
 
 ---
+
+### Pantry Locations and Items (Paprika 4)
+
+```http
+GET /v3/sync/pantrylocations/
+GET /v3/sync/pantry/
+Authorization: Bearer <token>
+```
+
+Live location records have `uid`, `name`, `order_flag`, and `is_default`.
+Live pantry items have `uid`, `ingredient`, `quantity`, `aisle`, `aisle_uid`,
+`location_uid`, `notes`, `purchase_date`, `expiration_date`, `has_expiration`,
+and `in_stock`. Items in the default location were observed with
+`location_uid: null`. The MCP location filter accepts the default location's
+UID and maps it to those null values. The pantry item endpoint also works
+under v2; pantry locations require v3.
+
+The endpoints advertise POST, but non-empty pantry-location and pantry-item
+writes were not tested; this tooling exposes read operations only.
+
+### Saved Advanced Searches (Paprika 4)
+
+```http
+GET /v3/sync/recipesearches/
+Authorization: Bearer <token>
+```
+
+The live endpoint returned objects with `uid`, `name`, `order_flag`,
+`sort_order`, and `rules`. `rules` is a JSON **string** containing a tree with
+`match` (`all` or `any`) and `nodes`. A name rule has this shape:
+
+```json
+{"match":"all","nodes":[{"type":"rule","rule":{"fields":["name"],"op":"contains","value":{"type":"text","text":"Test"}}}]}
+```
+
+To create or update, POST a gzip-compressed JSON **array** of saved-search
+objects as multipart field `data` to `/v3/sync/recipesearches/`. A live create
+returned `{"result": true}` and appeared in a subsequent GET. Reposting the
+same UID also succeeded and read back unchanged. MCP takes a `rules` object
+and serializes it; the CLI takes `--rules-file rules.json`. Pass `uid` (MCP) or
+`--uid` (CLI) to update an existing search. Only the observed name and cookbook
+rule forms are documented; copy other operators from app-created examples.
 
 ### Categories
 
@@ -552,12 +799,14 @@ Authorization: Bearer <token>
   "result": [
     {
       "uid": "CAT-UID-1",
+      "cookbook_uid": null,
       "name": "Breakfast",
       "order_flag": 0,
       "parent_uid": null
     },
     {
       "uid": "CAT-UID-2",
+      "cookbook_uid": null,
       "name": "Baking",
       "order_flag": 1,
       "parent_uid": null
@@ -566,7 +815,12 @@ Authorization: Bearer <token>
 }
 ```
 
-**Note:** Recipe `categories` field contains category names (strings), not UIDs.
+**Note:** Recipe `categories` contains category names (strings), not UIDs.
+Categories are scoped to their cookbook. Live default-cookbook categories had
+`cookbook_uid: null`; categories in another cookbook use that cookbook's UID.
+The MCP `list_categories(cookbook_uid?)` tool returns all categories when the
+argument is omitted. Supplying a cookbook UID filters to that cookbook, including
+the default cookbook even though its category rows have null `cookbook_uid`.
 
 ---
 

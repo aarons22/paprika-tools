@@ -1,7 +1,8 @@
 from fastmcp import FastMCP
 
 from .client import PaprikaClient
-from .config import get_settings, token_cache_path
+from .config import get_settings, recipe_index_path, token_cache_path
+from .recipe_index import sync_recipe_index
 
 mcp = FastMCP("Paprika Recipe Manager")
 
@@ -40,11 +41,59 @@ def list_recipes() -> list[dict]:
 
 
 @mcp.tool()
+def list_cookbook_recipes(
+    cookbook_uid: str,
+    category: str | None = None,
+    name_query: str | None = None,
+    include_trash: bool = False,
+    limit: int = 100,
+    offset: int = 0,
+) -> dict:
+    """Browse recipe summaries within one cookbook.
+
+    The first call builds a local index by fetching all recipe details. Later
+    calls fetch only recipes whose sync hashes changed. Results are sorted by
+    name and paginated.
+
+    Args:
+        cookbook_uid: Cookbook UID from list_cookbooks, including the default.
+        category: Optional category name within that cookbook.
+        name_query: Optional case-insensitive name substring.
+        include_trash: Include deleted recipes when true.
+        limit: Maximum summaries to return, from 1 to 500.
+        offset: Number of matching summaries to skip.
+    """
+    if not 1 <= limit <= 500:
+        raise ValueError("limit must be between 1 and 500")
+    if offset < 0:
+        raise ValueError("offset must be non-negative")
+    client = _client()
+    books = client.list_cookbooks()
+    book = next((b for b in books if str(b.get("uid", "")).lower() == cookbook_uid.lower()), None)
+    if book is None:
+        raise ValueError("cookbook_uid does not match a cookbook")
+    indexed, refreshed = sync_recipe_index(client, recipe_index_path())
+    target_uid = None if book.get("is_default") else cookbook_uid.lower()
+    recipes = [r for r in indexed if (None if r.get("cookbook_uid") is None
+               else str(r["cookbook_uid"]).lower()) == target_uid]
+    if not include_trash:
+        recipes = [r for r in recipes if not r.get("in_trash")]
+    if category is not None:
+        recipes = [r for r in recipes if category.casefold() in
+                   {str(name).casefold() for name in (r.get("categories") or [])}]
+    if name_query is not None:
+        recipes = [r for r in recipes if name_query.casefold() in str(r.get("name") or "").casefold()]
+    recipes.sort(key=lambda r: (str(r.get("name") or "").casefold(), str(r.get("uid") or "")))
+    return {"total": len(recipes), "offset": offset, "limit": limit,
+            "refreshed": refreshed, "recipes": recipes[offset:offset + limit]}
+
+
+@mcp.tool()
 def get_recipe(uid: str) -> dict:
     """Get full details for a specific recipe by its UID.
 
     Returns the complete recipe object including name, ingredients, directions,
-    notes, nutrition, timing, rating, categories, source, and metadata.
+    notes, nutrition, timing, rating, categories, cookbook_uid, source, and metadata.
 
     Args:
         uid: The recipe's unique identifier (uppercase UUID4 format).
@@ -53,13 +102,105 @@ def get_recipe(uid: str) -> dict:
 
 
 @mcp.tool()
-def list_categories() -> list[dict]:
-    """List all recipe categories.
+def list_cookbooks() -> list[dict]:
+    """List cookbooks with their UIDs, names, order, and default status.
 
-    Returns category uid, name, order_flag, and parent_uid (for nested categories).
-    Recipe objects reference categories by name, not UID.
+    Use a cookbook UID to identify the cookbook referenced by a recipe's
+    cookbook_uid field. Recipes in the default cookbook may have a null UID.
     """
-    return _client().list_categories()
+    return _client().list_cookbooks()
+
+
+@mcp.tool()
+def create_cookbook(name: str, order_flag: int = 0) -> dict:
+    """Create a non-default cookbook.
+
+    Args:
+        name: Cookbook display name; must not be blank.
+        order_flag: Display ordering hint.
+    """
+    return _client().create_cookbook(name=name, order_flag=order_flag)
+
+
+@mcp.tool()
+def list_categories(cookbook_uid: str | None = None) -> list[dict]:
+    """List recipe categories, optionally within one cookbook.
+
+    Returns category uid, name, order_flag, parent_uid, and cookbook_uid.
+    Recipe objects reference category names within their cookbook, not category UIDs.
+
+    Args:
+        cookbook_uid: Optional cookbook UID. When omitted, returns categories
+            across all cookbooks. The default cookbook's UID is accepted even
+            though its categories have null cookbook_uid in the sync response.
+    """
+    client = _client()
+    categories = client.list_categories()
+    if cookbook_uid is None:
+        return categories
+    requested_uid = cookbook_uid.lower()
+    is_default = any(
+        book.get("is_default") and str(book.get("uid", "")).lower() == requested_uid
+        for book in client.list_cookbooks()
+    )
+    if is_default:
+        return [category for category in categories if category.get("cookbook_uid") is None]
+    return [
+        category for category in categories
+        if str(category.get("cookbook_uid", "")).lower() == requested_uid
+    ]
+
+
+@mcp.tool()
+def list_pantry_locations() -> list[dict]:
+    """List pantry locations with UIDs, display order, and default status."""
+    return _client().list_pantry_locations()
+
+
+@mcp.tool()
+def list_pantry_items(location_uid: str | None = None, include_out_of_stock: bool = True) -> list[dict]:
+    """List pantry items, optionally filtering by location and stock status.
+
+    The default location's UID is accepted even though its items have a null
+    location_uid in the sync response.
+    """
+    client = _client()
+    items = client.list_pantry_items()
+    if location_uid is not None:
+        locations = client.list_pantry_locations()
+        location = next((loc for loc in locations
+                         if str(loc.get("uid", "")).lower() == location_uid.lower()), None)
+        if location is None:
+            raise ValueError("location_uid does not match a pantry location")
+        target_uid = None if location.get("is_default") else location_uid.lower()
+        items = [item for item in items if (None if item.get("location_uid") is None
+                 else str(item["location_uid"]).lower()) == target_uid]
+    if not include_out_of_stock:
+        items = [item for item in items if item.get("in_stock")]
+    return items
+
+
+@mcp.tool()
+def list_saved_searches() -> list[dict]:
+    """List saved advanced recipe searches from Paprika 4."""
+    return _client().list_saved_searches()
+
+
+@mcp.tool()
+def save_saved_search(
+    name: str,
+    rules: dict,
+    sort_order: int = 0,
+    order_flag: int = 0,
+    uid: str | None = None,
+) -> dict:
+    """Create or update a Paprika 4 saved advanced search.
+
+    Use list_saved_searches to inspect an existing rule tree. Rules must be an
+    object with `match` (`all` or `any`) and a `nodes` list. Pass an existing
+    UID to update that search; omit it to create a new one.
+    """
+    return _client().save_saved_search(name, rules, sort_order, order_flag, uid)
 
 
 @mcp.tool()
@@ -141,6 +282,82 @@ def get_meals_for_date(date: str) -> list[dict]:
             meal["meal_type_name"] = MEAL_TYPES.get(meal.get("type"), "Unknown")
             filtered.append(meal)
     return filtered
+
+
+@mcp.tool()
+def list_menus() -> list[dict]:
+    """List all reusable saved menus.
+
+    Returns each menu's uid, name, notes, number of days, and display order.
+    Use list_menu_items(menu_uid) to retrieve the meals in a specific menu.
+    """
+    return _client().list_menus()
+
+
+@mcp.tool()
+def list_menu_items(menu_uid: str | None = None) -> list[dict]:
+    """List items from reusable saved menus.
+
+    Args:
+        menu_uid: Optional menu UID. When omitted, returns items from every menu.
+    """
+    items = _client().list_menu_items()
+    if menu_uid is not None:
+        items = [item for item in items if item.get("menu_uid") == menu_uid]
+    return items
+
+
+@mcp.tool()
+def create_menu(
+    name: str,
+    days: int,
+    notes: str = "",
+    order_flag: int = 0,
+) -> dict:
+    """Create a reusable saved menu.
+
+    Args:
+        name: Menu display name.
+        days: Number of days in the menu; must be at least 1.
+        notes: Optional free-text notes.
+        order_flag: Display ordering hint.
+    """
+    return _client().create_menu(name=name, days=days, notes=notes, order_flag=order_flag)
+
+
+@mcp.tool()
+def add_menu_item(
+    menu_uid: str,
+    name: str,
+    day: int,
+    recipe_uid: str | None = None,
+    order_flag: int = 0,
+    type_uid: str = "",
+    scale: str | None = None,
+    is_ingredient: bool = False,
+) -> dict:
+    """Add a recipe or text-only meal to a reusable saved menu.
+
+    Args:
+        menu_uid: UID of the containing menu.
+        name: Menu item display name.
+        day: One-based day position within the menu.
+        recipe_uid: Optional recipe UID; omit for a text-only menu item.
+        order_flag: Display order within the day.
+        type_uid: Optional Paprika meal-type UID.
+        scale: Optional serving-size scale.
+        is_ingredient: Whether the entry represents an ingredient.
+    """
+    return _client().create_menu_item(
+        menu_uid=menu_uid,
+        name=name,
+        day=day,
+        recipe_uid=recipe_uid,
+        order_flag=order_flag,
+        type_uid=type_uid,
+        scale=scale,
+        is_ingredient=is_ingredient,
+    )
 
 
 @mcp.tool()

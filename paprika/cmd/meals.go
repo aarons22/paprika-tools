@@ -3,7 +3,7 @@ package cmd
 import "github.com/spf13/cobra"
 
 var mealsCmd = &cobra.Command{
-	Use: "meals",
+	Use:   "meals",
 	Short: "meals",
 }
 
