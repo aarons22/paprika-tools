@@ -185,7 +185,7 @@ Sign-in attempts are rate limited (per IP, per email, and overall), so the login
 
 If you don't want to host your own, you're welcome to use mine. In claude.ai: Settings → Connectors → Add custom connector, set the URL to **`https://paprika-mcp.fastmcp.app/mcp`**, name it something like "Unofficial Paprika MCP", then Connect and sign in with your Paprika account.
 
-The sign-in page repeats the key points below and asks you to agree to the stored index before connecting. Before you do, understand what you're trusting:
+The sign-in page gives a short summary, links to this section, and asks you to agree to the stored index before connecting. Before you do, understand what you're trusting:
 - **Your recipes are stored, encrypted, on storage I control, not on Paprika's.** To make search fast, the server keeps an encrypted index of your recipes (names, categories, ratings, times and ingredient text) in my Cloudflare account. The stored data can't be read on its own, but I hold the index secret that decrypts it, so you're trusting me with it. It's deleted 90 days after its last successful sync, or immediately when you ask Claude to "delete my stored data".
 - **An encrypted Paprika token is stored for daily sync.** The index Worker uses it to check Paprika's recipe change counter and fetch changed recipes. The copy stops working 90 days after connection and is removed by the next daily cleanup, or immediately when you delete stored data. I hold its decryption key.
 - **Your password passes through my server.** It's sent once to Paprika to get a token and is never stored or logged by this code. Still, you're trusting that the deployed server runs this repository's code. If that isn't acceptable, host your own (below). It takes a few minutes.

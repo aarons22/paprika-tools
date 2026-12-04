@@ -460,21 +460,14 @@ _PAGE = """<!DOCTYPE html>
 
 _INDEX_DAYS = INDEX_TTL_SECONDS // 86400
 
+_DETAILS_URL = "https://github.com/aarons22/paprika-tools#use-the-hosted-instance-no-setup"
+
 _STORAGE_NOTICE = f"""
-  <p><strong>Your recipes are stored, encrypted, on this server's storage.</strong> To make recipe
-  search fast, the server keeps an index of your recipes (names, categories, ratings, times and
-  ingredient text) in Cloudflare storage run by this server's operator, not by Paprika.</p>
-  <p>It's encrypted with a key tied to your account and this server's secret key, so the stored data
-  can't be read on its own. The server's operator holds that key and could decrypt it.</p>
-  <p>It's deleted {_INDEX_DAYS} days after its last successful sync, or right away if you ask Claude to delete your
-  stored data.</p>"""
+  <p>An encrypted index of your recipes is kept in this server's Cloudflare storage. The operator can
+  decrypt it. It's deleted {_INDEX_DAYS} days after its last sync, or when you ask Claude to delete your stored data.</p>"""
 
 _DURABLE_NOTICE = """
-  <p>An encrypted copy of your Paprika token is kept in Cloudflare storage. A daily job uses it
-  to check for recipe changes and update the index. It stops working 90 days after connection
-  and is removed by the next daily cleanup.
-  The server operator can decrypt it. Deleting your stored data stops the job and removes
-  the token and index. Disconnecting the connector alone does not delete stored data.</p>"""
+  <p>An encrypted Paprika token is also kept there for daily recipe sync, for up to 90 days.</p>"""
 
 _STORAGE_CONSENT = """
   <label class="consent"><input type="checkbox" name="consent" value="yes" required>
@@ -483,8 +476,8 @@ _STORAGE_CONSENT = """
 
 _DURABLE_CONSENT = """
   <label class="consent"><input type="checkbox" name="consent" value="yes" required>
-  <span>I agree to an encrypted recipe index and a copy of my Paprika token being stored in
-  Cloudflare for daily recipe sync, stopping after 90 days and removed by the next daily cleanup.</span></label>"""
+  <span>I understand this connector is unofficial, and I agree to an encrypted recipe index and
+  Paprika token being stored in Cloudflare for daily sync.</span></label>"""
 
 
 def _login_page(
@@ -500,9 +493,9 @@ def _login_page(
     body = f"""
 <h1>Connect your Paprika account</h1>
 <div class="notice">
-  <p><strong>Unofficial.</strong> This connector isn't made, endorsed or supported by Paprika. It uses
-  Paprika's undocumented API, which may change or break at any time.</p>
-  <p>Your password is sent to Paprika once to get an access token, then discarded. It isn't stored.</p>{_STORAGE_NOTICE if stores_index else ""}{_DURABLE_NOTICE if durable_index else ""}
+  <p><strong>Unofficial.</strong> Not affiliated with Paprika; it uses an undocumented API that may break.
+  Your password is sent to Paprika once and isn't stored.</p>{_STORAGE_NOTICE if stores_index else ""}{_DURABLE_NOTICE if durable_index else ""}
+  <p><a href="{_DETAILS_URL}" target="_blank" rel="noopener">How your data is handled</a></p>
 </div>
 {error_html}
 <form method="post" action="{LOGIN_PATH}">
