@@ -11,7 +11,8 @@ from urllib.parse import parse_qs, urlparse
 
 from starlette.testclient import TestClient
 
-from paprika_mcp.oauth import LoginRateLimiter, TokenSealer
+from paprika_mcp.index_store import account_id
+from paprika_mcp.oauth import ACCOUNT_CLAIM, LoginRateLimiter, PaprikaOAuthProvider, TokenSealer
 
 SECRET = "x" * 48
 BASE_URL = "http://localhost"
@@ -257,6 +258,67 @@ class RemoteOAuthFlowTests(unittest.TestCase):
         self.assertEqual(codes, [400, 400, 429])
         self.assertEqual(login.call_count, 2)  # the blocked attempt never reaches Paprika
         self.remote.auth._login_limiter = LoginRateLimiter()
+
+
+class StorageConsentTests(unittest.TestCase):
+    """With a stored recipe index, sign-in discloses it and requires consent."""
+
+    def setUp(self):
+        from starlette.applications import Starlette
+
+        self.provider = PaprikaOAuthProvider(base_url=BASE_URL, secret=SECRET, stores_recipe_index=True)
+        self.app = Starlette(routes=self.provider.get_routes())
+        self.txn = self.provider._sealer.seal(
+            "txn",
+            {
+                "client_id": "c",
+                "redirect_uri": REDIRECT_URI,
+                "redirect_uri_provided_explicitly": True,
+                "state": "s",
+                "code_challenge": "x",
+                "scopes": [],
+                "resource": None,
+            },
+            ttl=60,
+        )
+
+    def test_page_discloses_storage_and_requires_consent(self):
+        with TestClient(self.app, base_url=BASE_URL, follow_redirects=False) as client:
+            page = client.get("/login", params={"txn": self.txn}).text
+            self.assertIn("Unofficial", page)
+            self.assertIn("encrypted, on this server", page)
+            self.assertIn('name="consent"', page)
+            with patch("paprika_mcp.oauth.PaprikaClient.login", return_value="TOK") as login:
+                refused = client.post("/login", data={"txn": self.txn, "email": "Me@x.com", "password": "pw"})
+                self.assertEqual(refused.status_code, 400)
+                self.assertIn("Tick the box", refused.text)
+                login.assert_not_called()
+                done = client.post(
+                    "/login", data={"txn": self.txn, "email": "Me@x.com", "password": "pw", "consent": "yes"}
+                )
+        self.assertEqual(done.status_code, 302, done.text)
+        code = parse_qs(urlparse(done.headers["location"]).query)["code"][0]
+        payload, _ = self.provider._sealer.unseal("code", code)
+        self.assertEqual(payload["account"], account_id(SECRET, "me@x.com"))
+
+    def test_access_token_carries_account_claim(self):
+        import asyncio
+
+        tokens = self.provider._issue_tokens(
+            client_id="c", scopes=[], paprika_token="TOK", account="ACCT", resource=None
+        )
+        access = asyncio.run(self.provider.load_access_token(tokens.access_token))
+        self.assertEqual(access.claims[ACCOUNT_CLAIM], "ACCT")
+
+    def test_no_storage_means_no_consent_box(self):
+        plain = PaprikaOAuthProvider(base_url=BASE_URL, secret=SECRET)
+        app = __import__("starlette.applications", fromlist=["Starlette"]).Starlette(routes=plain.get_routes())
+        txn = plain._sealer.seal("txn", {"client_id": "c"}, ttl=60)
+        with TestClient(app, base_url=BASE_URL) as client:
+            page = client.get("/login", params={"txn": txn}).text
+        self.assertIn("Unofficial", page)
+        self.assertNotIn('name="consent"', page)
+
 
 if __name__ == "__main__":
     unittest.main()

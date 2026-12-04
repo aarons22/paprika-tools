@@ -7,10 +7,18 @@ login page served by ``PaprikaOAuthProvider``; their Paprika token travels insid
 the sealed access token and is recovered per request.
 
 Required environment:
-- ``PAPRIKA_MCP_SECRET``: at least 32 random characters, used to seal OAuth tokens.
+- ``PAPRIKA_MCP_SECRET``: at least 32 random characters, used to seal OAuth tokens
+  and to derive the recipe-index encryption keys.
 - ``PAPRIKA_MCP_BASE_URL``: this server's public URL, e.g. https://paprika-mcp.fastmcp.app
+
+Optional, to keep each user's encrypted recipe index across restarts (all three):
+- ``PAPRIKA_MCP_KV_ACCOUNT_ID``: Cloudflare account ID.
+- ``PAPRIKA_MCP_KV_NAMESPACE_ID``: KV namespace ID.
+- ``PAPRIKA_MCP_KV_API_TOKEN``: Cloudflare API token with Workers KV Storage edit access.
+Without them the index lives only in memory and is rebuilt after every restart.
 """
 
+import logging
 import os
 
 from fastmcp import FastMCP
@@ -19,18 +27,51 @@ from pydantic import BaseModel, Field
 
 from . import tasks
 from .client import PaprikaClient
-from .oauth import PAPRIKA_TOKEN_CLAIM, PaprikaOAuthProvider
+from .index_store import INDEX_TTL_SECONDS, CloudflareKVIndexStore
+from .oauth import ACCOUNT_CLAIM, PAPRIKA_TOKEN_CLAIM, PaprikaOAuthProvider
 from .recipe_cache import RecipeCache, cache_key
+
+logging.getLogger("paprika_mcp").setLevel(logging.INFO)
+
+_secret = os.environ["PAPRIKA_MCP_SECRET"]
+_kv = [os.environ.get(f"PAPRIKA_MCP_KV_{name}") for name in ("ACCOUNT_ID", "NAMESPACE_ID", "API_TOKEN")]
+if any(_kv) and not all(_kv):
+    raise RuntimeError("Set all of PAPRIKA_MCP_KV_ACCOUNT_ID, _NAMESPACE_ID and _API_TOKEN, or none.")
+index_store = (
+    CloudflareKVIndexStore(secret=_secret, cf_account_id=_kv[0], namespace_id=_kv[1], api_token=_kv[2])
+    if all(_kv)
+    else None
+)
 
 auth = PaprikaOAuthProvider(
     base_url=os.environ.get("PAPRIKA_MCP_BASE_URL", "http://localhost:8000"),
-    secret=os.environ["PAPRIKA_MCP_SECRET"],
+    secret=_secret,
+    stores_recipe_index=index_store is not None,
 )
 
-mcp = FastMCP("Unofficial Paprika MCP", auth=auth)
+_DAYS = INDEX_TTL_SECONDS // 86400
+_STORAGE_INSTRUCTIONS = (
+    f" To make recipe search fast, this server stores an encrypted index of the user's recipes"
+    f" (names, categories, ratings, times, ingredient text) in Cloudflare storage run by the server's"
+    f" operator, not by Paprika. The operator can decrypt it. It is deleted after {_DAYS} days without"
+    f" use, or immediately via delete_my_stored_data."
+    if index_store is not None
+    else " Recipe search keeps a temporary in-memory index that is never written to storage."
+)
+
+mcp = FastMCP(
+    "Unofficial Paprika MCP",
+    auth=auth,
+    instructions=(
+        "Unofficial connector for the Paprika Recipe Manager. It is not made, endorsed or supported by"
+        " Paprika, and it uses Paprika's undocumented API, which may change or break."
+        + _STORAGE_INSTRUCTIONS
+        + " If the user asks what is stored or how their data is handled, explain this."
+    ),
+)
 
 
-recipe_cache = RecipeCache()
+recipe_cache = RecipeCache(store=index_store)
 
 
 def _paprika_token() -> str:
@@ -43,6 +84,12 @@ def _paprika_token() -> str:
 
 def _client() -> PaprikaClient:
     return PaprikaClient(token=_paprika_token())
+
+
+def _account() -> str | None:
+    """Account ID for the stored index; None for tokens issued before it existed."""
+    access_token = get_access_token()
+    return (access_token.claims or {}).get(ACCOUNT_CLAIM) if access_token else None
 
 
 READ_ONLY = {"readOnlyHint": True, "openWorldHint": True}
@@ -95,9 +142,13 @@ def find_recipes(
     Every filter given must match. Returns short summaries (uid, name, cookbook,
     categories, rating, total time); pass a uid to get_recipe for the full recipe.
 
-    The first search in a while indexes the account's recipes, which can take a
-    few calls for large libraries: if the result has a "note" saying indexing is
-    still in progress, search again to cover the remaining recipes.
+    Paprika only lists recipe IDs, so the server indexes recipes in the
+    background, at Paprika's rate limit of about one per second (around half an
+    hour for a large library, the first time). Searches never wait for it: while
+    it runs, the result has a "note" saying how many recipes aren't searchable
+    yet. Tell the user results may be incomplete rather than concluding a recipe
+    doesn't exist. The hosted index is stored encrypted between sessions; see
+    delete_my_stored_data.
 
     Args:
         query: Words that must all appear in the recipe name.
@@ -108,11 +159,29 @@ def find_recipes(
         limit: Maximum results, 1-50 (default 20).
     """
     token = _paprika_token()
+    account = _account()
     return tasks.find_recipes(
-        PaprikaClient(token=token), recipe_cache, cache_key(token),
+        PaprikaClient(token=token), recipe_cache, account or cache_key(token),
         query=query, ingredients=ingredients, category=category,
-        cookbook=cookbook, favorites_only=favorites_only, limit=limit,
+        cookbook=cookbook, favorites_only=favorites_only, limit=limit, account=account,
     )
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True,
+                       "openWorldHint": False})
+def delete_my_stored_data() -> dict:
+    """Delete the recipe search index this server keeps for the user.
+
+    Removes the encrypted index from storage and from memory and stops any
+    indexing in progress. Nothing in the user's Paprika account changes. The
+    next find_recipes call starts a fresh index; to stop that, remove the
+    connector instead.
+    """
+    token = _paprika_token()
+    account = _account()
+    recipe_cache.forget(account or cache_key(token), account)
+    stored = "the encrypted index in storage and " if index_store is not None and account else ""
+    return {"deleted": f"Deleted {stored}the in-memory index. Your Paprika account is unchanged."}
 
 
 @mcp.tool(annotations=READ_ONLY)
