@@ -45,7 +45,9 @@ to the underlying API.
 - `create_recipe(name, ingredients?, directions?, description?, notes?, servings?, prep_time?, cook_time?, categories?, cookbook_uid?, source?, source_url?)`
   - Creates a full recipe record with defaults for omitted fields and returns its UID and submitted record. Ingredients and directions are newline-separated strings. Omit `cookbook_uid` for the default cookbook.
 - `update_recipe(uid, changes)`
-  - Fetches the current full recipe, applies only editable fields in `changes`, generates a new hash, and posts the full record. Identity, hash, creation time and photo metadata cannot be overwritten through `changes`; omitted fields stay as they were. `in_trash: true` soft-deletes a recipe.
+  - Fetches the current full recipe, applies only editable fields in `changes`, generates a new hash, and posts the full record. Identity, hash, creation time and photo metadata cannot be overwritten through `changes` (use `set_recipe_photo` for photos); omitted fields stay as they were. `in_trash: true` soft-deletes a recipe.
+- `set_recipe_photo(uid, image_url?, image_base64?, file_path?)`
+  - Replaces the recipe's main photo. Give exactly one source: a public http(s) URL, base64 data (a `data:` URL prefix is accepted), or a local file path. The image is re-encoded as an upright RGB JPEG at most 2048px a side (quality 88), then uploaded with the full recipe record (see "Upload Recipe Photo"). Downloads and inputs are limited to 20 MB; URLs that resolve to non-public addresses (loopback, private, link-local) are refused, including after redirects.
 - `add_grocery_item(list_uid, name, quantity?, instruction?, purchased?, ingredient?, order_flag?, separate?, recipe_uid?)`
   - `list_uid` is required.
   - `ingredient` defaults to `name.lower()` when omitted.
@@ -62,6 +64,7 @@ to the underlying API.
 **Remote server (`paprika_mcp/remote.py`):**
 - Hosted variant for claude.ai connectors. Its tools are task-shaped (implemented in `paprika_mcp/tasks.py`) rather than one per endpoint:
   - `create_recipe(...)` and `update_recipe(uid, changes)`: same full-record creation and selective update behavior as the local MCP server. Creation accepts `name`, `ingredients`, `directions`, `description`, `notes`, `servings`, `prep_time`, `cook_time`, `categories`, `cookbook_uid`, `source`, and `source_url`; only `name` is required. `get_recipe(uid)` reads a write immediately; hosted `find_recipes` can lag until the next index sync.
+  - `set_recipe_photo(uid, image_url?, image_base64?)`: same as the local tool, without `file_path`.
   - `list_cookbooks()`, `create_cookbook(name, order_flag=0)`, and `list_categories(cookbook_uid?)`: expose cookbook management and category browsing. The default cookbook's categories have a null `cookbook_uid` in Paprika's sync response.
   - `list_saved_searches()` and `save_saved_search(name, rules, sort_order=0, order_flag=0, uid?)`: inspect, create and update saved searches. Pass an existing UID to update; `rules` needs `match` (`all` or `any`) and `nodes` (list).
   - `list_menus()`, `list_menu_items(menu_uid?)`, `create_menu(name, days, notes="", order_flag=0)`, and `add_menu_item(menu_uid, name, day, recipe_uid?, order_flag=0, type_uid="", scale?, is_ingredient=false)`: browse and build reusable saved menus. Menu item day is one-based.
@@ -731,6 +734,23 @@ data: <gzip-compressed JSON recipe object>
    Preserve `cookbook_uid` when updating a Paprika 4 recipe so its cookbook assignment is retained.
 5. Update the `hash` field whenever recipe content changes (any 64-char hex string works)
 6. Do **NOT** use the bulk endpoint (`POST /v2/sync/recipes/`) for creating recipes — it returns 500 errors. Use the individual `/sync/recipe/{uid}/` endpoint instead
+
+#### Upload Recipe Photo
+Send the image in the same request as the full recipe record, as a second multipart field:
+
+```http
+POST /v2/sync/recipe/{uid}/
+Authorization: Bearer <token>
+Content-Type: multipart/form-data
+
+data: <gzip-compressed JSON recipe object>
+photo_upload: <JPEG bytes> (filename = the recipe's new `photo` value)
+```
+
+- `photo` is a new filename, `<UPPERCASE-UUID4>.jpg`.
+- `photo_hash` is the **uppercase** hex SHA-256 of the uploaded JPEG bytes (verified against existing photos).
+- Change the recipe `hash` as for any update. After the POST, `GET /v2/sync/recipe/{uid}/` returns a signed S3 `photo_url` serving exactly the uploaded bytes.
+- This sets the main photo only. The extra gallery photos are a separate resource (`GET /v2/sync/photos/` returns `{uid, filename, recipe_uid, order_flag, name, hash}`; `GET /v2/sync/photo/{uid}/` returns its `photo_url`); uploading those is not implemented.
 
 #### Delete Recipe (Soft Delete Only)
 **Method:** Set `in_trash: true` on the recipe object and POST the update.

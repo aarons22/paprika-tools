@@ -67,6 +67,29 @@ class RecipeIndexTests(unittest.TestCase):
             self.assertEqual(client.fetched, ["A"])
             self.assertEqual([row["uid"] for row in third], ["A"])
 
+    def test_added_and_updated_recipes_appear_on_next_local_index_sync(self):
+        client = FakeRecipes()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "index.json"
+            sync_recipe_index(client, path)
+
+            client.hashes["C"] = "new-hash"
+            client.details["C"] = {
+                "uid": "C", "name": "Carrot Soup", "cookbook_uid": None,
+                "categories": ["Soup"], "in_trash": False,
+            }
+            client.hashes["A"] = "updated-hash"
+            client.details["A"]["name"] = "Apple Tart"
+            client.fetched.clear()
+
+            indexed, refreshed = sync_recipe_index(client, path)
+            self.assertEqual(refreshed, 2)
+            self.assertCountEqual(client.fetched, ["A", "C"])
+            self.assertEqual({row["uid"]: row["name"] for row in indexed}, {
+                "A": "Apple Tart", "B": "Bread", "C": "Carrot Soup",
+            })
+            self.assertEqual(sync_recipe_index(client, path)[1], 0)
+
     def test_cookbook_tool_maps_default_and_paginates(self):
         class FakeClient:
             def list_cookbooks(self):

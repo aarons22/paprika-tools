@@ -9,6 +9,8 @@ from typing import Optional
 
 import httpx
 
+from .photos import to_jpeg
+
 BASE_URL = "https://www.paprikaapp.com/api"
 
 
@@ -206,6 +208,36 @@ class PaprikaClient:
         if response.get("result") is not True:
             raise RuntimeError(f"Paprika did not accept recipe update: {response!r}")
         return {"result": True, "recipe": recipe}
+
+    def set_recipe_photo(self, uid: str, image: bytes) -> dict:
+        """Replace a recipe's main photo with the given image.
+
+        The image is re-encoded as a JPEG and uploaded as ``photo_upload``
+        alongside the full recipe record, whose ``photo`` and ``photo_hash``
+        name the new file.
+        """
+        jpeg = to_jpeg(image)
+        recipe = self.get_recipe(uid)
+        if not recipe:
+            raise ValueError(f"recipe {uid!r} was not found")
+        filename = f"{str(uuid.uuid4()).upper()}.jpg"
+        recipe = {
+            **recipe,
+            "photo": filename,
+            "photo_hash": hashlib.sha256(jpeg).hexdigest().upper(),
+            "photo_large": None,
+            "hash": hashlib.sha256(uuid.uuid4().bytes).hexdigest(),
+        }
+        recipe.pop("photo_url", None)
+        payload = gzip.compress(json.dumps(recipe).encode("utf-8"))
+        response = self._request(
+            "POST", f"/v2/sync/recipe/{uid}/", timeout=60,
+            files={"data": ("data", payload), "photo_upload": (filename, jpeg, "image/jpeg")},
+        )
+        if response.get("result") is not True:
+            raise RuntimeError(f"Paprika did not accept the recipe photo: {response!r}")
+        return {"result": True, "uid": uid, "name": recipe.get("name"),
+                "photo": filename, "photo_hash": recipe["photo_hash"], "bytes": len(jpeg)}
 
     def list_cookbooks(self) -> list[dict]:
         """Return cookbooks, including their UIDs and default status."""

@@ -123,6 +123,29 @@ class RecipeCacheTests(unittest.TestCase):
         self.assertEqual(client.fetches, ["A"])
         self.assertEqual([r["name"] for r in cache.refresh(client, "k").recipes], ["Apple Tart"])
 
+    def test_added_and_updated_recipes_refresh_search_index_after_stub_ttl(self):
+        clock = FakeClock()
+        cache = make_cache(clock=clock, stub_ttl_seconds=30)
+        client = FakeClient([recipe("A", "Apple Pie", "apples")])
+        cache.refresh(client, "k")
+        cache.run_until_idle("k")
+
+        client.recipes["B"] = recipe("B", "Carrot Soup", "carrots")
+        client.hashes["B"] = "h1"
+        client.recipes["A"] = recipe("A", "Apple Tart", "pears")
+        client.hashes["A"] = "h2"
+        clock.now = 31
+
+        pending = cache.refresh(client, "k")
+        self.assertEqual(pending.pending, 2)
+        cache.run_until_idle("k")
+        carrot_results = tasks.find_recipes(client, cache, "k", query="Carrot")
+        apple_results = tasks.find_recipes(client, cache, "k", query="Apple")
+        self.assertEqual([row["name"] for row in carrot_results["recipes"]], ["Carrot Soup"])
+        self.assertEqual([row["name"] for row in apple_results["recipes"]], ["Apple Tart"])
+        self.assertEqual(tasks.find_recipes(client, cache, "k", ingredients=["apples"])["total_matches"], 0)
+        self.assertCountEqual(client.fetches, ["A", "A", "B"])
+
     def test_paced_and_backs_off_on_failures_then_gives_up(self):
         sleeps = []
         calls = {"B": 0}

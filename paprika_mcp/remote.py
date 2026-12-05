@@ -30,6 +30,7 @@ from .client import PaprikaClient
 from .icon import server_icons
 from .index_dispatch import IndexDispatcher
 from .index_store import INDEX_TTL_SECONDS, CloudflareKVIndexStore
+from .photos import load_image
 from .oauth import ACCOUNT_CLAIM, PAPRIKA_TOKEN_CLAIM, PaprikaOAuthProvider
 from .recipe_cache import RecipeCache
 from .recipe_suggestions import find_recipes_for_leftovers as suggest_leftovers, find_recipes_using as suggest_using
@@ -331,6 +332,17 @@ def update_recipe(uid: str, changes: dict) -> dict:
     get_recipe(uid); hosted search can lag until its next index sync.
     """
     return _client().update_recipe(uid, changes)
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True})
+def set_recipe_photo(uid: str, image_url: str | None = None, image_base64: str | None = None) -> dict:
+    """Upload a recipe's main photo, replacing any existing one.
+
+    Give exactly one source: image_url (a public http(s) image, e.g. from the
+    recipe's web page) or image_base64 (raw base64 or a data: URL). Any common
+    image format works; it is converted to a JPEG of at most 2048px a side.
+    """
+    return _client().set_recipe_photo(uid, load_image(image_url, image_base64))
 
 
 @mcp.tool(annotations=READ_ONLY)
