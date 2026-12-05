@@ -4,6 +4,7 @@ from . import tasks
 from .client import PaprikaClient
 from .config import get_settings, recipe_index_path, token_cache_path
 from .icon import server_icons
+from .photos import load_image
 from .recipe_index import sync_recipe_index
 from .recipe_cache import RecipeCache
 from .recipe_suggestions import find_recipes_for_leftovers as suggest_leftovers, find_recipes_using as suggest_using
@@ -134,6 +135,20 @@ def update_recipe(uid: str, changes: dict) -> dict:
     cookbook_uid, times, rating, favorite and in_trash.
     """
     return _client().update_recipe(uid, changes)
+
+
+@mcp.tool()
+def set_recipe_photo(
+    uid: str, image_url: str | None = None, image_base64: str | None = None,
+    file_path: str | None = None,
+) -> dict:
+    """Upload a recipe's main photo, replacing any existing one.
+
+    Give exactly one source: image_url (a public http(s) image), image_base64
+    (raw base64 or a data: URL) or file_path (a local image file). Any common
+    image format works; it is converted to a JPEG of at most 2048px a side.
+    """
+    return _client().set_recipe_photo(uid, load_image(image_url, image_base64, file_path))
 
 
 @mcp.tool()

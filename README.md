@@ -141,6 +141,7 @@ $HOME/.local/bin/paprika-mcp --help
 | `get_recipe(uid)` | Get full recipe details by UID |
 | `create_recipe(name, ingredients?, directions?, ...)` | Create a recipe with optional cookbook UID, categories, times, source and notes |
 | `update_recipe(uid, changes)` | Edit selected fields while retaining the rest of the recipe |
+| `set_recipe_photo(uid, image_url? \| image_base64? \| file_path?)` | Upload a recipe's main photo from a URL, base64 data or a local file |
 | `list_cookbooks` | List cookbooks with UIDs and default status |
 | `create_cookbook(name, order_flag?)` | Create a non-default cookbook |
 | `list_categories(cookbook_uid?)` | List categories across all cookbooks or within one cookbook |
@@ -178,6 +179,7 @@ $HOME/.local/bin/paprika-mcp --help
 | `get_recipe(uid)` | Readable recipe: ingredients and directions as lists, plus servings, times, difficulty, rating, favorite, cookbook, categories, nutrition, source and notes |
 | `create_recipe(name, ingredients?, directions?, ...)` | Create a recipe and return its UID |
 | `update_recipe(uid, changes)` | Update selected recipe fields, preserving all other fields |
+| `set_recipe_photo(uid, image_url? \| image_base64?)` | Upload a recipe's main photo from a public image URL or base64 data |
 | `list_cookbooks()` / `create_cookbook(name, order_flag?)` | List or create cookbooks |
 | `list_categories(cookbook_uid?)` | List categories, optionally within a cookbook |
 | `list_saved_searches()` / `save_saved_search(name, rules, sort_order?, order_flag?, uid?)` | List, create or update saved searches |
