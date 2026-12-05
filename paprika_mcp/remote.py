@@ -154,6 +154,49 @@ def get_week_plan(start_date: str | None = None, days: int = 7) -> list[dict]:
     return tasks.get_week_plan(_client(), start_date=start_date, days=days)
 
 
+class MealInput(BaseModel):
+    date: str = Field(description="Day to plan it on, YYYY-MM-DD.")
+    meal: str = Field(default="Dinner", description="Meal type name, e.g. 'Breakfast', 'Lunch', 'Dinner', 'Snacks'.")
+    recipe_uid: str | None = Field(default=None, description="Recipe UID from find_recipes to link the recipe.")
+    name: str | None = Field(
+        default=None,
+        description="Text for a meal without a recipe, e.g. 'Leftovers'; with recipe_uid, overrides the recipe name.",
+    )
+
+
+@mcp.tool(annotations=WRITE)
+def plan_meals(meals: list[MealInput]) -> dict:
+    """Put recipes or text-only meals on the meal plan, e.g. "chili for dinner Thursday".
+
+    Plan a whole week in one call. Give recipe_uid (from find_recipes) to link a
+    recipe, or just a name for something like "Eat out". A meal already planned
+    for the same day and meal type is skipped and returned in already_planned.
+    Resolve relative days ("Thursday") to dates in the user's time zone first.
+
+    Args:
+        meals: Meals to plan, each with a date, optional meal type (default Dinner),
+            and a recipe_uid or a name.
+    """
+    return tasks.plan_meals(_client(), [meal.model_dump() for meal in meals])
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True})
+def remove_planned_meals(date: str, names: list[str], meal: str | None = None) -> dict:
+    """Take meals off the meal plan for one day, by name.
+
+    The recipe itself is not touched. To move a meal, remove it here and add it
+    on the new day with plan_meals. A name matches an entry's full name
+    (case-insensitive) or a single entry containing it; unmatched or ambiguous
+    names are returned with what is planned that day.
+
+    Args:
+        date: The day, YYYY-MM-DD.
+        names: Meal names to remove, as shown by get_week_plan.
+        meal: Only remove from this meal type, e.g. "Dinner"; omit for any.
+    """
+    return tasks.remove_planned_meals(_client(), date, names, meal=meal)
+
+
 @mcp.tool(annotations=READ_ONLY)
 def find_recipes(
     query: str | None = None,

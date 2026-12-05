@@ -234,6 +234,23 @@ class PaprikaClient:
         """Return all meal plan entries."""
         return self._request("GET", "/v2/sync/meals/")["result"]
 
+    def list_meal_types(self) -> list[dict]:
+        """Return the account's meal types (Breakfast, Lunch, Dinner, Snacks, custom ones)."""
+        return self._request("GET", "/v2/sync/mealtypes/")["result"]
+
+    def save_meal_plans(self, meals: list[dict]) -> dict:
+        """Create, update or soft-delete meal plan entries in one request.
+
+        Each dict must be a complete meal record (Paprika replaces the whole
+        entry). Set ``deleted: True`` on a record to remove it from the plan.
+        """
+        if not meals:
+            return {"result": True}
+        response = self._post_gzip_array("/v2/sync/meals/", meals)
+        if response.get("result") is not True:
+            raise RuntimeError(f"Paprika did not accept the meal plan change: {response!r}")
+        return response
+
     def list_menus(self) -> list:
         """Return all saved menus."""
         return self._request("GET", "/v2/sync/menus/")["result"]

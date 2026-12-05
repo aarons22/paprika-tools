@@ -368,6 +368,48 @@ data: <gzip-compressed JSON array>
 
 **Soft Delete:** Set `deleted: true` on the entry and POST the array again.
 
+**`type_uid`:** Paprika's apps set `type_uid` to the meal type's UID from `/mealtypes/` (below); older entries may have `null`. The MCP servers' `plan_meals` sets both `type` (the meal type's `original_type`, or 0 for a custom type without one) and `type_uid`, and treats an entry with a null `type_uid` as belonging to the built-in type matching its `type`.
+
+#### Get Meal Types
+**Request:**
+```http
+GET /v2/sync/mealtypes/
+Authorization: Bearer <token>
+```
+`/v3/sync/mealtypes/` returns the same data.
+
+**Response:**
+```json
+{
+  "result": [
+    {
+      "uid": "216713D08860CFA0D9787EA5C6CEBC8A8F5B73777F91C904853AC234BB9DF642",
+      "name": "Dinner",
+      "order_flag": 2,
+      "color": "#2161C9",
+      "export_all_day": false,
+      "export_time": 64800,
+      "original_type": 2
+    },
+    {
+      "uid": "CAE5ADDAAB3EAE7D474EC14086EB0429CAE123F3E5865BDF4879183A7D444BE1",
+      "name": "Snacks",
+      "order_flag": 3,
+      "color": "#711D75",
+      "export_all_day": true,
+      "export_time": 0,
+      "original_type": 3
+    }
+  ]
+}
+```
+
+**Key Fields (verified live 2026-12-04):**
+- `uid`: Referenced by a meal entry's `type_uid`
+- `name`: Display name; the built-in snack type is named "Snacks"
+- `original_type`: The numeric `type` (0-3) of a built-in meal type
+- `export_time`: Seconds after midnight used when exporting to a calendar; `export_all_day` exports as an all-day event
+
 ---
 
 ### Reusable Saved Menus

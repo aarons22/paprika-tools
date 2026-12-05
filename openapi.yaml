@@ -637,6 +637,43 @@ components:
           format: binary
           description: Gzip-compressed JSON array of MealPlan objects.
 
+    MealType:
+      type: object
+      properties:
+        uid:
+          type: string
+          description: Meal type identifier, referenced by MealPlan.type_uid.
+          example: "216713D08860CFA0D9787EA5C6CEBC8A8F5B73777F91C904853AC234BB9DF642"
+        name:
+          type: string
+          example: "Dinner"
+        order_flag:
+          type: integer
+          example: 2
+        color:
+          type: string
+          example: "#2161C9"
+        export_all_day:
+          type: boolean
+          example: false
+        export_time:
+          type: integer
+          description: Seconds after midnight used when exporting to a calendar.
+          example: 64800
+        original_type:
+          type: integer
+          nullable: true
+          description: Numeric MealPlan.type (0-3) of a built-in meal type.
+          example: 2
+
+    MealTypeListResult:
+      type: object
+      properties:
+        result:
+          type: array
+          items:
+            $ref: '#/components/schemas/MealType'
+
     # --- Menus ---
     Menu:
       type: object
@@ -1180,6 +1217,22 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BoolResult'
+
+  /mealtypes/:
+    get:
+      operationId: listMealTypes
+      summary: List meal types
+      description: >
+        Returns the account's meal types (Breakfast, Lunch, Dinner, Snacks and
+        any custom ones). A meal plan entry's `type_uid` is one of these UIDs.
+      tags: [meals]
+      responses:
+        "200":
+          description: List of meal types.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MealTypeListResult'
 
   # --- Menus ---
   /menus/:

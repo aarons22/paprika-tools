@@ -15,6 +15,8 @@ import uuid
 from datetime import date, datetime, timedelta
 from typing import Any
 
+import httpx
+
 from .client import PaprikaClient
 from .recipe_cache import FETCH_INTERVAL_SECONDS, RecipeCache
 
@@ -404,6 +406,175 @@ def _meal_date(meal: dict) -> date | None:
         return None
 
 
+def _meal_type_names(client: PaprikaClient) -> dict[str, str]:
+    """Meal type UID -> name, so custom and renamed meal types show correctly."""
+    return {str(t["uid"]): str(t["name"]) for t in client.list_meal_types() if t.get("uid") and t.get("name")}
+
+
+def _meal_label(meal: dict, type_names: dict[str, str]) -> str:
+    return type_names.get(str(meal.get("type_uid"))) or MEAL_TYPES.get(meal.get("type"), "Other")
+
+
+def resolve_meal_type(types: list[dict], name: str | None) -> dict:
+    """Pick a meal type by name (case-insensitive); Dinner when none is given.
+
+    "snack" finds "Snacks": exact names match first, then a unique name that
+    starts with, or is the start of, what was asked for.
+    """
+    types = [t for t in types if not t.get("deleted")]
+    if not types:
+        raise NotFoundError("This Paprika account has no meal types.")
+    wanted = (name or "Dinner").strip().casefold()
+    exact = [t for t in types if str(t.get("name", "")).casefold() == wanted]
+    if len(exact) == 1:
+        return exact[0]
+    prefix = [
+        t for t in types
+        if str(t.get("name", "")).casefold().startswith(wanted)
+        or wanted.startswith(str(t.get("name", "")).casefold())
+    ]
+    if len(prefix) == 1:
+        return prefix[0]
+    available = ", ".join(str(t.get("name")) for t in sorted(types, key=lambda t: t.get("order_flag") or 0))
+    raise NotFoundError(f"No single meal type named '{name}'. Meal types: {available}.")
+
+
+def _parse_day(value: str) -> date:
+    try:
+        return date.fromisoformat(str(value).strip()[:10])
+    except ValueError:
+        raise ValueError(f"'{value}' is not a date; use YYYY-MM-DD.") from None
+
+
+def plan_meals(client: PaprikaClient, meals: list[dict]) -> dict[str, Any]:
+    """Put recipes or text-only meals on the meal plan in one request.
+
+    Each meal is ``{date, meal?, recipe_uid?, name?}``: ``meal`` is a meal type
+    name (default Dinner); give ``recipe_uid`` to link a recipe (its name is
+    used unless ``name`` is set) or just ``name`` for a text-only entry. A meal
+    already planned for the same day and meal type is skipped.
+    """
+    if not meals:
+        raise ValueError("meals must not be empty")
+    types = client.list_meal_types()
+    existing = [m for m in client.list_meal_plans() if not m.get("deleted")]
+    recipes: dict[str, dict] = {}
+
+    records: list[dict] = []
+    planned: list[dict] = []
+    already: list[dict] = []
+    for request in meals:
+        day = _parse_day(request.get("date", ""))
+        meal_type = resolve_meal_type(types, request.get("meal"))
+        recipe_uid = (request.get("recipe_uid") or "").strip() or None
+        name = (request.get("name") or "").strip()
+        if recipe_uid:
+            if recipe_uid not in recipes:
+                try:
+                    recipes[recipe_uid] = client.get_recipe(recipe_uid)
+                except httpx.HTTPStatusError:
+                    recipes[recipe_uid] = {}
+            recipe = recipes[recipe_uid]
+            if not recipe or recipe.get("in_trash"):
+                raise NotFoundError(f"No recipe with uid '{recipe_uid}'; use find_recipes to get one.")
+            recipe_uid = recipe.get("uid") or recipe_uid
+            name = name or str(recipe.get("name") or "")
+        if not name:
+            raise ValueError("Each meal needs a recipe_uid or a name.")
+
+        type_uid = str(meal_type["uid"])
+        original = meal_type.get("original_type")
+        type_num = original if isinstance(original, int) else 0
+        same_slot = [
+            m for m in existing + records
+            if _meal_date(m) == day
+            and (m.get("type_uid") == type_uid or (not m.get("type_uid") and m.get("type") == type_num))
+        ]
+        view = {"date": day.isoformat(), "weekday": day.strftime("%A"), "meal": meal_type["name"], "name": name}
+        if recipe_uid:
+            view["recipe_uid"] = recipe_uid
+        if any(
+            (recipe_uid and m.get("recipe_uid") == recipe_uid)
+            or str(m.get("name", "")).casefold() == name.casefold()
+            for m in same_slot
+        ):
+            already.append(view)
+            continue
+        record = {
+            "uid": str(uuid.uuid4()).upper(),
+            "recipe_uid": recipe_uid,
+            "date": f"{day.isoformat()} 00:00:00",
+            "type": type_num,
+            "name": name,
+            "order_flag": max((m.get("order_flag") or 0 for m in same_slot), default=-1) + 1,
+            "type_uid": type_uid,
+            "scale": None,
+            "is_ingredient": False,
+            "deleted": False,
+        }
+        records.append(record)
+        planned.append(view)
+    client.save_meal_plans(records)
+
+    result: dict[str, Any] = {"planned": planned}
+    if already:
+        result["already_planned"] = already
+    return result
+
+
+def remove_planned_meals(
+    client: PaprikaClient, date_: str, names: list[str], meal: str | None = None
+) -> dict[str, Any]:
+    """Take meals off one day's plan by name; ``meal`` narrows to one meal type.
+
+    A name matches an entry's full name (case-insensitive) or, failing that,
+    a single entry whose name contains it. Unmatched names go in ``not_found``.
+    """
+    day = _parse_day(date_)
+    type_names = _meal_type_names(client)
+    on_day = [m for m in client.list_meal_plans() if not m.get("deleted") and _meal_date(m) == day]
+    if meal:
+        wanted_type = resolve_meal_type(client.list_meal_types(), meal)
+        on_day = [m for m in on_day if _meal_label(m, type_names) == wanted_type["name"]]
+
+    records: list[dict] = []
+    removed_uids: set[str] = set()
+    removed: list[dict] = []
+    not_found: list[str] = []
+    ambiguous: dict[str, list[str]] = {}
+    for raw in names:
+        wanted = raw.strip().casefold()
+        if not wanted:
+            continue
+        candidates = [m for m in on_day if m.get("uid") not in removed_uids]
+        matches = [m for m in candidates if str(m.get("name", "")).casefold() == wanted]
+        if not matches:
+            matches = [m for m in candidates if wanted in str(m.get("name", "")).casefold()]
+            if len(matches) > 1:
+                ambiguous[raw] = [str(m.get("name")) for m in matches]
+                continue
+        if not matches:
+            not_found.append(raw)
+            continue
+        for m in matches:
+            removed_uids.add(m.get("uid"))
+            records.append({**m, "deleted": True})
+            removed.append({"meal": _meal_label(m, type_names), "name": m.get("name") or ""})
+    client.save_meal_plans(records)
+
+    result: dict[str, Any] = {"date": day.isoformat(), "removed": removed}
+    if not_found:
+        result["not_found"] = not_found
+    if ambiguous:
+        result["ambiguous"] = ambiguous
+    if not_found or ambiguous:
+        result["planned_that_day"] = [
+            {"meal": _meal_label(m, type_names), "name": m.get("name") or ""}
+            for m in on_day if m.get("uid") not in removed_uids
+        ]
+    return result
+
+
 def get_week_plan(
     client: PaprikaClient, start_date: str | None = None, days: int = 7
 ) -> list[dict[str, Any]]:
@@ -412,6 +583,7 @@ def get_week_plan(
         raise ValueError(f"days must be between 1 and {MAX_PLAN_DAYS}")
     start = date.fromisoformat(start_date) if start_date else date.today()
     end = start + timedelta(days=days - 1)
+    type_names = _meal_type_names(client)
 
     by_day: dict[date, list[dict]] = {}
     for meal in client.list_meal_plans():
@@ -430,7 +602,7 @@ def get_week_plan(
         entries = []
         for meal in meals:
             entry: dict[str, Any] = {
-                "meal": MEAL_TYPES.get(meal.get("type"), "Other"),
+                "meal": _meal_label(meal, type_names),
                 "name": meal.get("name") or "",
             }
             if meal.get("recipe_uid"):

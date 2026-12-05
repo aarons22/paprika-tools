@@ -152,6 +152,9 @@ $HOME/.local/bin/paprika-mcp --help
 | `list_grocery_items(list_uid, include_checked?)` | List grocery items for a specific list |
 | `list_meal_plans(start_date?, end_date?)` | List meal plan entries, optionally filtered by date |
 | `get_meals_for_date(date)` | Get meal plan entries for a specific date |
+| `list_meal_types` | List meal types, including custom ones |
+| `plan_meals(meals)` | Put recipes or text-only meals on the plan by date and meal type name; skips ones already planned |
+| `remove_planned_meals(date, names, meal?)` | Take meals off one day's plan by name |
 | `list_menus` | List reusable saved menus |
 | `list_menu_items(menu_uid?)` | List saved-menu items, optionally filtered by menu |
 | `create_menu(name, days, ...)` | Create a reusable saved menu |
@@ -165,6 +168,8 @@ $HOME/.local/bin/paprika-mcp --help
 | Tool | What it does |
 |------|--------------|
 | `get_week_plan(start_date?, days?)` | Meal plan day by day, empty days included |
+| `plan_meals(meals)` | Plan recipes (by UID) or text-only meals by date and meal type, e.g. a whole week at once; skips ones already planned |
+| `remove_planned_meals(date, names, meal?)` | Take meals off a day's plan by name; the recipes are untouched |
 | `find_recipes(query?, ingredients?, category?, cookbook?, favorites_only?, limit?)` | Search by name words, ingredients, category, cookbook or favorites |
 | `get_recipe(uid)` | Readable recipe: ingredients and directions as lists, plus servings, times, difficulty, rating, favorite, cookbook, categories, nutrition, source and notes |
 | `list_grocery_items(list_name?, include_checked?)` | What's on a list, grouped by aisle |

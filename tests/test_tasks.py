@@ -9,6 +9,14 @@ LISTS = [
     {"uid": "L-TJ", "name": "Trader Joe's", "is_default": False, "order_flag": 2},
 ]
 
+MEAL_TYPES = [
+    {"uid": "T-DINNER", "name": "Dinner", "order_flag": 2, "original_type": 2},
+    {"uid": "T-LUNCH", "name": "Lunch", "order_flag": 1, "original_type": 1},
+    {"uid": "T-BFAST", "name": "Breakfast", "order_flag": 0, "original_type": 0},
+    {"uid": "T-SNACK", "name": "Snacks", "order_flag": 3, "original_type": 3},
+    {"uid": "T-DESSERT", "name": "Dessert", "order_flag": 4},
+]
+
 
 def grocery(uid, name, list_uid="L-DEFAULT", purchased=False, aisle="", **extra):
     return {
@@ -38,6 +46,13 @@ class FakeClient:
 
     def list_meal_plans(self):
         return self.meals
+
+    def list_meal_types(self):
+        return MEAL_TYPES
+
+    def save_meal_plans(self, meals):
+        self.saved.append(meals)
+        return {"result": True}
 
     def get_recipe(self, uid):
         return self.recipe
@@ -141,6 +156,108 @@ class WeekPlanTests(unittest.TestCase):
             tasks.get_week_plan(FakeClient(), start_date="2026-12-07", days=0)
         with self.assertRaises(ValueError):
             tasks.get_week_plan(FakeClient(), start_date="2026-12-07", days=32)
+
+
+    def test_meal_type_names_come_from_account(self):
+        meals = [{"date": "2026-12-07 00:00:00", "type": 3, "type_uid": "T-SNACK", "name": "Nuts"}]
+        plan = tasks.get_week_plan(FakeClient(meals=meals), start_date="2026-12-07", days=1)
+        self.assertEqual(plan[0]["meals"], [{"meal": "Snacks", "name": "Nuts"}])
+
+
+class ResolveMealTypeTests(unittest.TestCase):
+    def test_default_exact_and_prefix(self):
+        self.assertEqual(tasks.resolve_meal_type(MEAL_TYPES, None)["uid"], "T-DINNER")
+        self.assertEqual(tasks.resolve_meal_type(MEAL_TYPES, "lunch")["uid"], "T-LUNCH")
+        self.assertEqual(tasks.resolve_meal_type(MEAL_TYPES, "snack")["uid"], "T-SNACK")
+        self.assertEqual(tasks.resolve_meal_type(MEAL_TYPES, "Snacks ")["uid"], "T-SNACK")
+
+    def test_unknown_lists_types(self):
+        with self.assertRaises(NotFoundError) as unknown:
+            tasks.resolve_meal_type(MEAL_TYPES, "brunch")
+        self.assertIn("Breakfast, Lunch, Dinner, Snacks, Dessert", str(unknown.exception))
+
+
+class PlanMealsTests(unittest.TestCase):
+    def test_plans_recipe_and_text_meals_in_one_request(self):
+        client = FakeClient(
+            meals=[{"uid": "M1", "date": "2026-12-10 00:00:00", "type": 2, "type_uid": "T-DINNER",
+                    "name": "Salad", "order_flag": 0}],
+            recipe={"uid": "R-CHILI", "name": "Chili"},
+        )
+        result = tasks.plan_meals(client, [
+            {"date": "2026-12-10", "recipe_uid": "R-CHILI"},
+            {"date": "2026-12-11", "meal": "lunch", "name": "Leftovers"},
+        ])
+        self.assertEqual(result["planned"], [
+            {"date": "2026-12-10", "weekday": "Thursday", "meal": "Dinner", "name": "Chili", "recipe_uid": "R-CHILI"},
+            {"date": "2026-12-11", "weekday": "Friday", "meal": "Lunch", "name": "Leftovers"},
+        ])
+        self.assertEqual(len(client.saved), 1)
+        chili, leftovers = client.saved[0]
+        self.assertEqual(chili["date"], "2026-12-10 00:00:00")
+        self.assertEqual((chili["type"], chili["type_uid"], chili["order_flag"]), (2, "T-DINNER", 1))
+        self.assertEqual(chili["recipe_uid"], "R-CHILI")
+        self.assertFalse(chili["deleted"])
+        self.assertEqual(chili["uid"], chili["uid"].upper())
+        self.assertEqual((leftovers["type"], leftovers["recipe_uid"], leftovers["order_flag"]), (1, None, 0))
+
+    def test_skips_meal_already_planned_in_that_slot(self):
+        client = FakeClient(
+            meals=[{"uid": "M1", "date": "2026-12-10 00:00:00", "type": 2, "type_uid": None,
+                    "recipe_uid": "R-CHILI", "name": "Chili", "order_flag": 0}],
+            recipe={"uid": "R-CHILI", "name": "Chili"},
+        )
+        result = tasks.plan_meals(client, [
+            {"date": "2026-12-10", "recipe_uid": "R-CHILI"},
+            {"date": "2026-12-10", "meal": "Lunch", "recipe_uid": "R-CHILI"},
+        ])
+        self.assertEqual([p["meal"] for p in result["planned"]], ["Lunch"])
+        self.assertEqual(result["already_planned"][0]["meal"], "Dinner")
+
+    def test_custom_meal_type_without_original_type(self):
+        client = FakeClient()
+        tasks.plan_meals(client, [{"date": "2026-12-10", "meal": "dessert", "name": "Pie"}])
+        self.assertEqual((client.saved[0][0]["type_uid"], client.saved[0][0]["type"]), ("T-DESSERT", 0))
+
+    def test_rejects_bad_input(self):
+        with self.assertRaises(ValueError):
+            tasks.plan_meals(FakeClient(), [])
+        with self.assertRaises(ValueError):
+            tasks.plan_meals(FakeClient(), [{"date": "Thursday", "name": "Tacos"}])
+        with self.assertRaises(ValueError):
+            tasks.plan_meals(FakeClient(), [{"date": "2026-12-10"}])
+        with self.assertRaises(NotFoundError):
+            tasks.plan_meals(FakeClient(recipe={}), [{"date": "2026-12-10", "recipe_uid": "nope"}])
+
+
+class RemovePlannedMealsTests(unittest.TestCase):
+    MEALS = [
+        {"uid": "M1", "date": "2026-12-10 00:00:00", "type": 2, "type_uid": "T-DINNER", "name": "Beef Chili"},
+        {"uid": "M2", "date": "2026-12-10 00:00:00", "type": 1, "type_uid": "T-LUNCH", "name": "Chicken Soup"},
+        {"uid": "M3", "date": "2026-12-10 00:00:00", "type": 1, "type_uid": "T-LUNCH", "name": "Chicken Wrap"},
+        {"uid": "M4", "date": "2026-12-11 00:00:00", "type": 2, "type_uid": "T-DINNER", "name": "Beef Chili"},
+    ]
+
+    def test_soft_deletes_full_records_for_that_day_only(self):
+        client = FakeClient(meals=[dict(m) for m in self.MEALS])
+        result = tasks.remove_planned_meals(client, "2026-12-10", ["chili"])
+        self.assertEqual(result["removed"], [{"meal": "Dinner", "name": "Beef Chili"}])
+        self.assertEqual(client.saved[0], [{**self.MEALS[0], "deleted": True}])
+        self.assertNotIn("not_found", result)
+
+    def test_ambiguous_and_missing_names_report_the_day(self):
+        client = FakeClient(meals=[dict(m) for m in self.MEALS])
+        result = tasks.remove_planned_meals(client, "2026-12-10", ["chicken", "pizza"])
+        self.assertEqual(result["removed"], [])
+        self.assertEqual(result["ambiguous"], {"chicken": ["Chicken Soup", "Chicken Wrap"]})
+        self.assertEqual(result["not_found"], ["pizza"])
+        self.assertEqual(len(result["planned_that_day"]), 3)
+
+    def test_meal_type_narrows_matches(self):
+        client = FakeClient(meals=[dict(m) for m in self.MEALS])
+        result = tasks.remove_planned_meals(client, "2026-12-10", ["chili"], meal="lunch")
+        self.assertEqual(result["not_found"], ["chili"])
+        self.assertEqual(client.saved[0], [])
 
 
 class RecipeTests(unittest.TestCase):

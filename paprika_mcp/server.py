@@ -313,6 +313,36 @@ def get_meals_for_date(date: str) -> list[dict]:
 
 
 @mcp.tool()
+def list_meal_types() -> list[dict]:
+    """List meal types (Breakfast, Lunch, Dinner, Snacks and any custom ones)."""
+    return _client().list_meal_types()
+
+
+@mcp.tool()
+def plan_meals(meals: list[dict]) -> dict:
+    """Put recipes or text-only meals on the meal plan in one call.
+
+    Each meal is {"date" (YYYY-MM-DD), "meal"? (meal type name, default Dinner),
+    "recipe_uid"?, "name"?}. Give recipe_uid to link a recipe (its name is used
+    unless name is set), or just name for a text-only entry. A meal already
+    planned for the same day and meal type is skipped and returned in
+    already_planned.
+    """
+    return tasks.plan_meals(_client(), meals)
+
+
+@mcp.tool()
+def remove_planned_meals(date: str, names: list[str], meal: str | None = None) -> dict:
+    """Take meals off one day's plan by name (the recipes are not touched).
+
+    A name matches an entry's full name (case-insensitive) or a single entry
+    containing it. meal narrows to one meal type, e.g. "Dinner". Unmatched or
+    ambiguous names are returned with what is planned that day.
+    """
+    return tasks.remove_planned_meals(_client(), date, names, meal=meal)
+
+
+@mcp.tool()
 def list_menus() -> list[dict]:
     """List all reusable saved menus.
 
