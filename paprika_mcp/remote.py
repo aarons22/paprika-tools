@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field
 
 from . import tasks
 from .client import PaprikaClient
+from .icon import server_icons
 from .index_dispatch import IndexDispatcher
 from .index_store import INDEX_TTL_SECONDS, CloudflareKVIndexStore
 from .oauth import ACCOUNT_CLAIM, PAPRIKA_TOKEN_CLAIM, PaprikaOAuthProvider
@@ -80,6 +81,7 @@ _STORAGE_INSTRUCTIONS = (
 mcp = FastMCP(
     "Unofficial Paprika MCP",
     auth=auth,
+    icons=server_icons(),
     instructions=(
         "Unofficial connector for the Paprika Recipe Manager. It is not made, endorsed or supported by"
         " Paprika, and it uses Paprika's undocumented API, which may change or break."

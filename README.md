@@ -250,7 +250,8 @@ fastmcp run paprika_remote.py:mcp --transport http --port 8000
 
 ### Notes
 
-- Write tools support grocery items, reusable saved menus, cookbooks, and saved searches
+- Write tools support grocery items, pantry items, reusable saved menus, cookbooks, and saved searches
+- Both servers advertise the Paprika app icon (`paprika_mcp/assets/icon.png`, 256×256) as an inline data URI in their MCP server info
 - The Paprika API is unofficial and undocumented; see [`API_REFERENCE.md`](./API_REFERENCE.md) for details
 - Tokens are cached on disk and refreshed automatically on 401
 - `list_cookbook_recipes` builds a local summary index on first use because Paprika lists only recipe UID/hash pairs. The first call fetches every recipe detail and may take a while; later calls fetch only changed hashes. It retries HTTP 429 responses, saves partial progress if the build is interrupted, and paginates results.

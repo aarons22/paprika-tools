@@ -24,3 +24,6 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 include = ["paprika_mcp*"]
+
+[tool.setuptools.package-data]
+paprika_mcp = ["assets/*.png"]

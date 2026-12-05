@@ -3,9 +3,10 @@ from fastmcp import FastMCP
 from . import tasks
 from .client import PaprikaClient
 from .config import get_settings, recipe_index_path, token_cache_path
+from .icon import server_icons
 from .recipe_index import sync_recipe_index
 
-mcp = FastMCP("Paprika Recipe Manager")
+mcp = FastMCP("Paprika Recipe Manager", icons=server_icons())
 
 MEAL_TYPES = {0: "Breakfast", 1: "Lunch", 2: "Dinner", 3: "Snack"}
 
