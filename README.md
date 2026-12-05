@@ -171,6 +171,8 @@ $HOME/.local/bin/paprika-mcp --help
 | `plan_meals(meals)` | Plan recipes (by UID) or text-only meals by date and meal type, e.g. a whole week at once; skips ones already planned |
 | `remove_planned_meals(date, names, meal?)` | Take meals off a day's plan by name; the recipes are untouched |
 | `find_recipes(query?, ingredients?, category?, cookbook?, favorites_only?, limit?)` | Search by name words, ingredients, category, cookbook or favorites |
+| `find_recipes_using(ingredients, exclude_recipe_uids?, limit?)` | Find recipes using any named ingredient, with matching ingredient lines |
+| `find_recipes_for_leftovers(recipe_uid, ingredients?, exclude_recipe_uids?, limit?)` | Suggest different dishes for possible extra ingredients from a chosen recipe |
 | `get_recipe(uid)` | Readable recipe: ingredients and directions as lists, plus servings, times, difficulty, rating, favorite, cookbook, categories, nutrition, source and notes |
 | `list_grocery_items(list_name?, include_checked?)` | What's on a list, grouped by aisle |
 | `add_grocery_items(items, list_name?)` | Add several items at once; skips ones already on the list |
@@ -181,6 +183,8 @@ $HOME/.local/bin/paprika-mcp --help
 | `remove_pantry_items(names, location_name?, out_of_stock_only?)` | Delete pantry items by name, or just mark them out of stock |
 | `get_sync_status()` | Connection check (change counters, not item counts) |
 | `delete_my_stored_data()` | Delete your stored recipe index (see below); your Paprika account is unchanged |
+
+The suggestion tools are read-only and use the same background recipe index as `find_recipes`. `find_recipes_for_leftovers` skips common staples and proteins unless you name an ingredient explicitly. Results include a simple variety assessment and may be incomplete while indexing runs. Paprika does not provide package sizes or actual leftover amounts. Use `get_week_plan` to collect recipe UIDs to exclude from suggestions.
 
 **Your Paprika password is not stored.** On connect, the server exchanges it for a Paprika token and discards it. The token travels sealed in the OAuth tokens held by the MCP client. When durable indexing is configured, a separate encrypted copy of the Paprika token is kept in Cloudflare R2 for up to 90 days after connection so the Worker can check for changes daily. The operator holds the encryption key and can decrypt it. Rotating `PAPRIKA_MCP_SECRET` revokes MCP connections; rotating `PAPRIKA_MCP_INDEX_SECRET` invalidates stored indexes and indexing tokens.
 

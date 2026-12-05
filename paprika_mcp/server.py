@@ -5,8 +5,11 @@ from .client import PaprikaClient
 from .config import get_settings, recipe_index_path, token_cache_path
 from .icon import server_icons
 from .recipe_index import sync_recipe_index
+from .recipe_cache import RecipeCache
+from .recipe_suggestions import find_recipes_for_leftovers as suggest_leftovers, find_recipes_using as suggest_using
 
 mcp = FastMCP("Paprika Recipe Manager", icons=server_icons())
+recipe_cache = RecipeCache()
 
 MEAL_TYPES = {0: "Breakfast", 1: "Lunch", 2: "Dinner", 3: "Snack"}
 
@@ -101,6 +104,34 @@ def get_recipe(uid: str) -> dict:
         uid: The recipe's unique identifier (uppercase UUID4 format).
     """
     return _client().get_recipe(uid)
+
+
+@mcp.tool()
+def find_recipes_using(
+    ingredients: list[str], exclude_recipe_uids: list[str] | None = None, limit: int = 10,
+) -> dict:
+    """Find recipes using any named ingredient; show matching ingredient lines.
+
+    Exclude known planned recipe UIDs with exclude_recipe_uids. Results may be
+    incomplete while the background recipe index is building.
+    """
+    return suggest_using(_client(), recipe_cache, "local", ingredients,
+                         exclude_recipe_uids=exclude_recipe_uids, limit=limit)
+
+
+@mcp.tool()
+def find_recipes_for_leftovers(
+    recipe_uid: str, ingredients: list[str] | None = None,
+    exclude_recipe_uids: list[str] | None = None, limit: int = 5,
+) -> dict:
+    """Suggest different dishes for possible extras from a chosen recipe.
+
+    Optionally focus on named ingredients and exclude planned recipe UIDs.
+    Actual leftovers and package sizes are unknown.
+    """
+    return suggest_leftovers(_client(), recipe_cache, "local", recipe_uid,
+                             ingredients=ingredients, exclude_recipe_uids=exclude_recipe_uids,
+                             limit=limit)
 
 
 @mcp.tool()

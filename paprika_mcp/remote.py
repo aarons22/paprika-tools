@@ -32,6 +32,7 @@ from .index_dispatch import IndexDispatcher
 from .index_store import INDEX_TTL_SECONDS, CloudflareKVIndexStore
 from .oauth import ACCOUNT_CLAIM, PAPRIKA_TOKEN_CLAIM, PaprikaOAuthProvider
 from .recipe_cache import RecipeCache
+from .recipe_suggestions import find_recipes_for_leftovers as suggest_leftovers, find_recipes_using as suggest_using
 
 logging.getLogger("paprika_mcp").setLevel(logging.INFO)
 
@@ -233,6 +234,39 @@ def find_recipes(
         query=query, ingredients=ingredients, category=category,
         cookbook=cookbook, favorites_only=favorites_only, limit=limit, account=account,
     )
+
+
+@mcp.tool(annotations=READ_ONLY)
+def find_recipes_using(
+    ingredients: list[str], exclude_recipe_uids: list[str] | None = None, limit: int = 10,
+) -> dict:
+    """Find recipes that use any named ingredient, such as cabbage or harissa.
+
+    Shows the matching recipe ingredient lines. Pass UIDs from get_week_plan in
+    exclude_recipe_uids to avoid suggesting meals already planned. Results may be
+    incomplete while the recipe index is building.
+    """
+    account = _account()
+    return suggest_using(_client(), recipe_cache, account, ingredients,
+                         exclude_recipe_uids=exclude_recipe_uids, limit=limit, account=account)
+
+
+@mcp.tool(annotations=READ_ONLY)
+def find_recipes_for_leftovers(
+    recipe_uid: str, ingredients: list[str] | None = None,
+    exclude_recipe_uids: list[str] | None = None, limit: int = 5,
+) -> dict:
+    """Find different dishes for ingredients that may be left after a chosen recipe.
+
+    Omit ingredients to consider non-staple, non-protein ingredients in the source;
+    name one or more to focus the search (for example, black olives). Suggestions
+    show matching ingredient lines and a simple variety assessment. Actual leftovers
+    and package sizes are unknown. Pass planned recipe UIDs to exclude them.
+    """
+    account = _account()
+    return suggest_leftovers(_client(), recipe_cache, account, recipe_uid,
+                             ingredients=ingredients, exclude_recipe_uids=exclude_recipe_uids,
+                             limit=limit, account=account)
 
 
 @mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True,
