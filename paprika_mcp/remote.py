@@ -336,7 +336,7 @@ def update_recipe(uid: str, changes: dict) -> dict:
 
 @mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True})
 def set_recipe_photo(uid: str, image_url: str | None = None, image_base64: str | None = None) -> dict:
-    """Upload a recipe's main photo, replacing any existing one.
+    """Set a recipe's main photo (added to its gallery, with a square thumbnail).
 
     Give exactly one source: image_url (a public http(s) image, e.g. from the
     recipe's web page) or image_base64 (raw base64 or a data: URL). Any common

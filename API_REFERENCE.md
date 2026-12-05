@@ -47,7 +47,7 @@ to the underlying API.
 - `update_recipe(uid, changes)`
   - Fetches the current full recipe, applies only editable fields in `changes`, generates a new hash, and posts the full record. Identity, hash, creation time and photo metadata cannot be overwritten through `changes` (use `set_recipe_photo` for photos); omitted fields stay as they were. `in_trash: true` soft-deletes a recipe.
 - `set_recipe_photo(uid, image_url?, image_base64?, file_path?)`
-  - Replaces the recipe's main photo. Give exactly one source: a public http(s) URL, base64 data (a `data:` URL prefix is accepted), or a local file path. The image is re-encoded as an upright RGB JPEG at most 2048px a side (quality 88), then uploaded with the full recipe record (see "Upload Recipe Photo"). Downloads and inputs are limited to 20 MB; URLs that resolve to non-public addresses (loopback, private, link-local) are refused, including after redirects.
+  - Makes the image the recipe's main photo the way the app does (see "Upload Recipe Photo"): the full image, re-encoded as an upright RGB JPEG at most 2048px a side, is added to the recipe's gallery, and the recipe gets a 280px center-cropped square thumbnail with `photo_large` pointing at the gallery file. Existing gallery photos are kept; a gallery photo with the same hash is reused, so retrying after a timeout does not add duplicates. Give exactly one source: a public http(s) URL, base64 data (a `data:` URL prefix is accepted), or a local file path. Inputs are limited to 20 MB; URLs that resolve to non-public addresses (loopback, private, link-local) are refused, including after redirects.
 - `add_grocery_item(list_uid, name, quantity?, instruction?, purchased?, ingredient?, order_flag?, separate?, recipe_uid?)`
   - `list_uid` is required.
   - `ingredient` defaults to `name.lower()` when omitted.
@@ -736,21 +736,28 @@ data: <gzip-compressed JSON recipe object>
 6. Do **NOT** use the bulk endpoint (`POST /v2/sync/recipes/`) for creating recipes — it returns 500 errors. Use the individual `/sync/recipe/{uid}/` endpoint instead
 
 #### Upload Recipe Photo
-Send the image in the same request as the full recipe record, as a second multipart field:
+The Paprika app stores a recipe's photo in two places, and both are needed for the app to show the gallery badge and open the full image on tap:
 
-```http
-POST /v2/sync/recipe/{uid}/
-Authorization: Bearer <token>
-Content-Type: multipart/form-data
+1. **Gallery photo** (full size) — a record in the photos resource:
+   ```http
+   POST /v2/sync/photo/{photo_uid}/
+   Content-Type: multipart/form-data
 
-data: <gzip-compressed JSON recipe object>
-photo_upload: <JPEG bytes> (filename = the recipe's new `photo` value)
-```
+   data: <gzip JSON {uid, filename: "<photo_uid>.jpg", recipe_uid, order_flag, name, hash}>
+   photo_upload: <JPEG bytes>
+   ```
+   `name` is the 1-based position as a string (`"1"`), `order_flag` the 0-based position, and `hash` the uppercase hex SHA-256 of the JPEG. `GET /v2/sync/photos/` lists these records; `GET /v2/sync/photo/{uid}/` returns a signed `photo_url`.
+2. **Recipe thumbnail** — a 280×280 square JPEG sent with the full recipe record:
+   ```http
+   POST /v2/sync/recipe/{uid}/
+   Content-Type: multipart/form-data
 
-- `photo` is a new filename, `<UPPERCASE-UUID4>.jpg`.
-- `photo_hash` is the **uppercase** hex SHA-256 of the uploaded JPEG bytes (verified against existing photos).
-- Change the recipe `hash` as for any update. After the POST, `GET /v2/sync/recipe/{uid}/` returns a signed S3 `photo_url` serving exactly the uploaded bytes.
-- This sets the main photo only. The extra gallery photos are a separate resource (`GET /v2/sync/photos/` returns `{uid, filename, recipe_uid, order_flag, name, hash}`; `GET /v2/sync/photo/{uid}/` returns its `photo_url`); uploading those is not implemented.
+   data: <gzip JSON recipe with photo, photo_hash, photo_large>
+   photo_upload: <280x280 JPEG bytes>
+   ```
+   `photo` is a new `<UPPERCASE-UUID4>.jpg`, `photo_hash` the uppercase SHA-256 of the thumbnail, and `photo_large` the gallery photo's `filename`. Change the recipe `hash` as for any update.
+
+Setting only `photo` (no gallery record, no `photo_large`) shows the image as a thumbnail that cannot be opened and has no gallery badge.
 
 #### Delete Recipe (Soft Delete Only)
 **Method:** Set `in_trash: true` on the recipe object and POST the update.
