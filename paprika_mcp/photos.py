@@ -14,6 +14,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 MAX_DIMENSION = 2048
 JPEG_QUALITY = 88
+THUMBNAIL_SIZE = 280
 
 
 def _check_public_host(url: str) -> None:
@@ -82,8 +83,7 @@ def load_image(
     return path.read_bytes()
 
 
-def to_jpeg(data: bytes) -> bytes:
-    """Re-encode any Pillow-readable image as an upright RGB JPEG, at most 2048px a side."""
+def _open_rgb(data: bytes) -> Image.Image:
     try:
         image = Image.open(io.BytesIO(data))
         image.load()
@@ -94,7 +94,23 @@ def to_jpeg(data: bytes) -> bytes:
         rgba = image.convert("RGBA")
         image = Image.new("RGB", rgba.size, (255, 255, 255))
         image.paste(rgba, mask=rgba.getchannel("A"))
-    image.thumbnail((MAX_DIMENSION, MAX_DIMENSION))
+    return image
+
+
+def _encode(image: Image.Image) -> bytes:
     out = io.BytesIO()
     image.save(out, "JPEG", quality=JPEG_QUALITY, optimize=True)
     return out.getvalue()
+
+
+def to_jpeg(data: bytes) -> bytes:
+    """Re-encode any Pillow-readable image as an upright RGB JPEG, at most 2048px a side."""
+    image = _open_rgb(data)
+    image.thumbnail((MAX_DIMENSION, MAX_DIMENSION))
+    return _encode(image)
+
+
+def to_thumbnail(data: bytes) -> bytes:
+    """Center-crop an image to the 280px square JPEG Paprika uses for a recipe's ``photo``."""
+    image = ImageOps.fit(_open_rgb(data), (THUMBNAIL_SIZE, THUMBNAIL_SIZE), Image.Resampling.LANCZOS)
+    return _encode(image)

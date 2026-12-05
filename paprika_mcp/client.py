@@ -9,7 +9,7 @@ from typing import Optional
 
 import httpx
 
-from .photos import to_jpeg
+from .photos import to_jpeg, to_thumbnail
 
 BASE_URL = "https://www.paprikaapp.com/api"
 
@@ -210,34 +210,64 @@ class PaprikaClient:
         return {"result": True, "recipe": recipe}
 
     def set_recipe_photo(self, uid: str, image: bytes) -> dict:
-        """Replace a recipe's main photo with the given image.
+        """Make the given image a recipe's main photo, the way the Paprika app does.
 
-        The image is re-encoded as a JPEG and uploaded as ``photo_upload``
-        alongside the full recipe record, whose ``photo`` and ``photo_hash``
-        name the new file.
+        The full image (JPEG, at most 2048px) is added to the recipe's photo
+        gallery (``/v2/sync/photo/{photo_uid}/``). The recipe's ``photo`` becomes
+        a 280px square thumbnail and ``photo_large`` names the gallery file, so
+        the app shows the gallery badge and opens the full image on tap.
+        Existing gallery photos are kept; an identical one is reused.
         """
-        jpeg = to_jpeg(image)
+        full = to_jpeg(image)
+        thumb = to_thumbnail(full)
         recipe = self.get_recipe(uid)
         if not recipe:
             raise ValueError(f"recipe {uid!r} was not found")
-        filename = f"{str(uuid.uuid4()).upper()}.jpg"
+
+        existing = [p for p in self._request("GET", "/v2/sync/photos/")["result"]
+                    if p.get("recipe_uid") == uid]
+        full_hash = hashlib.sha256(full).hexdigest().upper()
+        # Reuse an identical gallery photo, e.g. one left by a call that timed out
+        # before the recipe update, so retries don't add duplicates.
+        gallery = next((p for p in existing if p.get("hash") == full_hash), None)
+        if gallery is None:
+            photo_uid = str(uuid.uuid4()).upper()
+            gallery = {
+                "uid": photo_uid,
+                "filename": f"{photo_uid}.jpg",
+                "recipe_uid": uid,
+                "order_flag": len(existing),
+                "name": str(len(existing) + 1),
+                "hash": full_hash,
+            }
+            response = self._request(
+                "POST", f"/v2/sync/photo/{photo_uid}/", timeout=60,
+                files={"data": ("data", gzip.compress(json.dumps(gallery).encode("utf-8"))),
+                       "photo_upload": (gallery["filename"], full, "image/jpeg")},
+            )
+            if response.get("result") is not True:
+                raise RuntimeError(f"Paprika did not accept the gallery photo: {response!r}")
+            existing.append(gallery)
+
+        thumb_name = f"{str(uuid.uuid4()).upper()}.jpg"
         recipe = {
             **recipe,
-            "photo": filename,
-            "photo_hash": hashlib.sha256(jpeg).hexdigest().upper(),
-            "photo_large": None,
+            "photo": thumb_name,
+            "photo_hash": hashlib.sha256(thumb).hexdigest().upper(),
+            "photo_large": gallery["filename"],
             "hash": hashlib.sha256(uuid.uuid4().bytes).hexdigest(),
         }
         recipe.pop("photo_url", None)
-        payload = gzip.compress(json.dumps(recipe).encode("utf-8"))
         response = self._request(
             "POST", f"/v2/sync/recipe/{uid}/", timeout=60,
-            files={"data": ("data", payload), "photo_upload": (filename, jpeg, "image/jpeg")},
+            files={"data": ("data", gzip.compress(json.dumps(recipe).encode("utf-8"))),
+                   "photo_upload": (thumb_name, thumb, "image/jpeg")},
         )
         if response.get("result") is not True:
             raise RuntimeError(f"Paprika did not accept the recipe photo: {response!r}")
         return {"result": True, "uid": uid, "name": recipe.get("name"),
-                "photo": filename, "photo_hash": recipe["photo_hash"], "bytes": len(jpeg)}
+                "photo": thumb_name, "photo_large": gallery["filename"],
+                "gallery_photos": len(existing)}
 
     def list_cookbooks(self) -> list[dict]:
         """Return cookbooks, including their UIDs and default status."""
