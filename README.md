@@ -139,6 +139,8 @@ $HOME/.local/bin/paprika-mcp --help
 | `list_recipes` | List all recipes as lightweight `{uid, hash}` pairs |
 | `list_cookbook_recipes(cookbook_uid, category?, name_query?, ...)` | Browse indexed recipe summaries in a cookbook |
 | `get_recipe(uid)` | Get full recipe details by UID |
+| `create_recipe(name, ingredients?, directions?, ...)` | Create a recipe with optional cookbook UID, categories, times, source and notes |
+| `update_recipe(uid, changes)` | Edit selected fields while retaining the rest of the recipe |
 | `list_cookbooks` | List cookbooks with UIDs and default status |
 | `create_cookbook(name, order_flag?)` | Create a non-default cookbook |
 | `list_categories(cookbook_uid?)` | List categories across all cookbooks or within one cookbook |
@@ -174,6 +176,13 @@ $HOME/.local/bin/paprika-mcp --help
 | `find_recipes_using(ingredients, exclude_recipe_uids?, limit?)` | Find recipes using any named ingredient, with matching ingredient lines |
 | `find_recipes_for_leftovers(recipe_uid, ingredients?, exclude_recipe_uids?, limit?)` | Suggest different dishes for possible extra ingredients from a chosen recipe |
 | `get_recipe(uid)` | Readable recipe: ingredients and directions as lists, plus servings, times, difficulty, rating, favorite, cookbook, categories, nutrition, source and notes |
+| `create_recipe(name, ingredients?, directions?, ...)` | Create a recipe and return its UID |
+| `update_recipe(uid, changes)` | Update selected recipe fields, preserving all other fields |
+| `list_cookbooks()` / `create_cookbook(name, order_flag?)` | List or create cookbooks |
+| `list_categories(cookbook_uid?)` | List categories, optionally within a cookbook |
+| `list_saved_searches()` / `save_saved_search(name, rules, sort_order?, order_flag?, uid?)` | List, create or update saved searches |
+| `list_menus()` / `list_menu_items(menu_uid?)` | Browse reusable saved menus and their items |
+| `create_menu(name, days, notes?, order_flag?)` / `add_menu_item(menu_uid, name, day, ...)` | Build reusable saved menus |
 | `list_grocery_items(list_name?, include_checked?)` | What's on a list, grouped by aisle |
 | `add_grocery_items(items, list_name?)` | Add several items at once; skips ones already on the list |
 | `add_recipe_to_grocery_list(uid, list_name?, exclude?, skip_pantry_items?)` | Add a recipe's ingredients, linked to the recipe; flags or skips what's in your pantry |
@@ -185,6 +194,14 @@ $HOME/.local/bin/paprika-mcp --help
 | `delete_my_stored_data()` | Delete your stored recipe index (see below); your Paprika account is unchanged |
 
 The suggestion tools are read-only and use the same background recipe index as `find_recipes`. `find_recipes_for_leftovers` skips common staples and proteins unless you name an ingredient explicitly. Results include a simple variety assessment and may be incomplete while indexing runs. Paprika does not provide package sizes or actual leftover amounts. Use `get_week_plan` to collect recipe UIDs to exclude from suggestions.
+
+Recipe creation accepts optional description, notes, servings, prep and cook times,
+categories, cookbook UID, source and source URL. Ingredients and directions are
+newline-separated strings. For edits, pass only the fields to change in
+`changes`, for example `{"notes": "Use less salt"}`. The server fetches and
+preserves the other fields before saving. Setting `in_trash` to `true` moves a
+recipe to Paprika's trash. `get_recipe(uid)` can read the result immediately;
+hosted `find_recipes` may show the previous index until its next sync.
 
 **Your Paprika password is not stored.** On connect, the server exchanges it for a Paprika token and discards it. The token travels sealed in the OAuth tokens held by the MCP client. When durable indexing is configured, a separate encrypted copy of the Paprika token is kept in Cloudflare R2 for up to 90 days after connection so the Worker can check for changes daily. The operator holds the encryption key and can decrypt it. Rotating `PAPRIKA_MCP_SECRET` revokes MCP connections; rotating `PAPRIKA_MCP_INDEX_SECRET` invalidates stored indexes and indexing tokens.
 

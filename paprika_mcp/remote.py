@@ -302,6 +302,119 @@ def get_recipe(uid: str) -> dict:
     return tasks.get_recipe(_client(), uid)
 
 
+@mcp.tool(annotations=WRITE)
+def create_recipe(
+    name: str, ingredients: str = "", directions: str = "",
+    description: str = "", notes: str = "", servings: str = "",
+    prep_time: str = "", cook_time: str = "", categories: list[str] | None = None,
+    cookbook_uid: str | None = None, source: str = "", source_url: str = "",
+) -> dict:
+    """Create a recipe and return its UID and submitted record.
+
+    Ingredients and directions are newline-separated text. Use list_cookbooks
+    to get a cookbook_uid, or omit it for the default cookbook. Read the new
+    recipe with get_recipe(uid); hosted search can lag until its next index sync.
+    """
+    return _client().create_recipe(
+        name, ingredients, directions, description, notes, servings,
+        prep_time, cook_time, categories, cookbook_uid, source, source_url,
+    )
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True})
+def update_recipe(uid: str, changes: dict) -> dict:
+    """Change selected fields of an existing recipe by UID.
+
+    Use get_recipe to inspect it first. Supported fields include name,
+    ingredients, directions, notes, categories, cookbook_uid, times, rating,
+    on_favorites and in_trash. Other fields are preserved. Read changes with
+    get_recipe(uid); hosted search can lag until its next index sync.
+    """
+    return _client().update_recipe(uid, changes)
+
+
+@mcp.tool(annotations=READ_ONLY)
+def list_cookbooks() -> list[dict]:
+    """List cookbooks with their UIDs, names and default status."""
+    return _client().list_cookbooks()
+
+
+@mcp.tool(annotations=WRITE)
+def create_cookbook(name: str, order_flag: int = 0) -> dict:
+    """Create a non-default cookbook and return its UID."""
+    return _client().create_cookbook(name, order_flag)
+
+
+@mcp.tool(annotations=READ_ONLY)
+def list_categories(cookbook_uid: str | None = None) -> list[dict]:
+    """List recipe categories, optionally in one cookbook by UID.
+
+    Use list_cookbooks for UIDs. The default cookbook's categories have a null
+    cookbook_uid in Paprika's sync response.
+    """
+    client = _client()
+    categories = client.list_categories()
+    if cookbook_uid is None:
+        return categories
+    books = client.list_cookbooks()
+    book = next((b for b in books if str(b.get("uid", "")).lower() == cookbook_uid.lower()), None)
+    if book is None:
+        raise ValueError("cookbook_uid does not match a cookbook")
+    target = None if book.get("is_default") else cookbook_uid.lower()
+    return [c for c in categories if (str(c.get("cookbook_uid")).lower()
+            if c.get("cookbook_uid") else None) == target]
+
+
+@mcp.tool(annotations=READ_ONLY)
+def list_saved_searches() -> list[dict]:
+    """List Paprika 4 saved advanced recipe searches and their rule trees."""
+    return _client().list_saved_searches()
+
+
+@mcp.tool(annotations=WRITE)
+def save_saved_search(
+    name: str, rules: dict, sort_order: int = 0,
+    order_flag: int = 0, uid: str | None = None,
+) -> dict:
+    """Create or update a saved advanced search.
+
+    Use list_saved_searches to inspect rule syntax. Pass its UID to update;
+    omit uid to create. Rules need match ('all' or 'any') and nodes (list).
+    """
+    return _client().save_saved_search(name, rules, sort_order, order_flag, uid)
+
+
+@mcp.tool(annotations=READ_ONLY)
+def list_menus() -> list[dict]:
+    """List reusable saved menus with their UIDs, names and day counts."""
+    return _client().list_menus()
+
+
+@mcp.tool(annotations=READ_ONLY)
+def list_menu_items(menu_uid: str | None = None) -> list[dict]:
+    """List saved-menu items, optionally within one menu by UID."""
+    items = _client().list_menu_items()
+    return [item for item in items if item.get("menu_uid") == menu_uid] if menu_uid else items
+
+
+@mcp.tool(annotations=WRITE)
+def create_menu(name: str, days: int, notes: str = "", order_flag: int = 0) -> dict:
+    """Create a reusable saved menu and return its UID."""
+    return _client().create_menu(name, days, notes, order_flag)
+
+
+@mcp.tool(annotations=WRITE)
+def add_menu_item(
+    menu_uid: str, name: str, day: int, recipe_uid: str | None = None,
+    order_flag: int = 0, type_uid: str = "", scale: str | None = None,
+    is_ingredient: bool = False,
+) -> dict:
+    """Add a recipe or text-only entry to a saved menu by menu UID."""
+    return _client().create_menu_item(
+        menu_uid, name, day, recipe_uid, order_flag, type_uid, scale, is_ingredient,
+    )
+
+
 @mcp.tool(annotations=READ_ONLY)
 def list_grocery_items(list_name: str | None = None, include_checked: bool = False) -> dict:
     """Show what's on a grocery list, grouped by aisle.

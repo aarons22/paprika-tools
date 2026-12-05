@@ -1,5 +1,6 @@
 import base64
 import gzip
+import hashlib
 import json
 import uuid
 from datetime import datetime, timezone
@@ -131,6 +132,11 @@ class PaprikaClient:
         payload = gzip.compress(json.dumps(items).encode("utf-8"))
         return self._request("POST", path, files={"data": ("data", payload)})
 
+    def _post_gzip_object(self, path: str, item: dict) -> dict:
+        """POST one gzip-compressed JSON object as Paprika multipart data."""
+        payload = gzip.compress(json.dumps(item).encode("utf-8"))
+        return self._request("POST", path, files={"data": ("data", payload)})
+
     # --- Public API methods ---
 
     def get_sync_status(self) -> dict:
@@ -144,6 +150,62 @@ class PaprikaClient:
     def get_recipe(self, uid: str, *, timeout: float = 30) -> dict:
         """Return full details for a single recipe by UID."""
         return self._request("GET", f"/v2/sync/recipe/{uid}/", timeout=timeout)["result"]
+
+    def create_recipe(
+        self, name: str, ingredients: str = "", directions: str = "",
+        description: str = "", notes: str = "", servings: str = "",
+        prep_time: str = "", cook_time: str = "", categories: list[str] | None = None,
+        cookbook_uid: str | None = None, source: str = "", source_url: str = "",
+    ) -> dict:
+        """Create a complete recipe record using Paprika's individual sync endpoint."""
+        if not name.strip():
+            raise ValueError("name must not be empty")
+        uid = str(uuid.uuid4()).upper()
+        recipe = {
+            "uid": uid, "name": name.strip(), "ingredients": ingredients,
+            "directions": directions, "description": description, "notes": notes,
+            "nutritional_info": "", "servings": servings, "servings_min": None,
+            "servings_max": None, "difficulty": "", "prep_time": prep_time,
+            "prep_minutes": None, "cook_time": cook_time, "cook_minutes": None,
+            "total_time": "", "total_minutes": None, "nutrition": None,
+            "metadata_version": None, "rating": 0, "categories": categories or [],
+            "cookbook_uid": cookbook_uid, "source": source, "source_url": source_url,
+            "image_url": "", "photo": "", "photo_hash": "",
+            "photo_large": None, "photo_url": None,
+            "hash": hashlib.sha256(uuid.uuid4().bytes).hexdigest(),
+            "created": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+            "on_favorites": False, "on_grocery_list": None,
+            "in_trash": False, "is_pinned": False, "scale": None,
+        }
+        response = self._post_gzip_object(f"/v2/sync/recipe/{uid}/", recipe)
+        if response.get("result") is not True:
+            raise RuntimeError(f"Paprika did not accept recipe creation: {response!r}")
+        return {"result": True, "recipe": recipe}
+
+    def update_recipe(self, uid: str, changes: dict) -> dict:
+        """Patch editable fields while preserving the full existing recipe record."""
+        editable = {
+            "name", "ingredients", "directions", "description", "notes",
+            "nutritional_info", "servings", "servings_min", "servings_max",
+            "difficulty", "prep_time", "prep_minutes", "cook_time",
+            "cook_minutes", "total_time", "total_minutes", "nutrition",
+            "metadata_version", "rating", "categories", "cookbook_uid",
+            "source", "source_url", "image_url", "on_favorites", "is_pinned",
+            "scale", "in_trash",
+        }
+        if not changes or set(changes) - editable:
+            raise ValueError(f"changes must contain only editable recipe fields: {', '.join(sorted(editable))}")
+        recipe = self.get_recipe(uid)
+        if not recipe:
+            raise ValueError(f"recipe {uid!r} was not found")
+        if "name" in changes and not str(changes["name"] or "").strip():
+            raise ValueError("name must not be empty")
+        recipe = {**recipe, **changes}
+        recipe["hash"] = hashlib.sha256(uuid.uuid4().bytes).hexdigest()
+        response = self._post_gzip_object(f"/v2/sync/recipe/{uid}/", recipe)
+        if response.get("result") is not True:
+            raise RuntimeError(f"Paprika did not accept recipe update: {response!r}")
+        return {"result": True, "recipe": recipe}
 
     def list_cookbooks(self) -> list[dict]:
         """Return cookbooks, including their UIDs and default status."""

@@ -30,7 +30,7 @@ For high-level implementation patterns and sync logic, refer to `./CLAUDE.md`.
 ## MCP Tooling (Paprika)
 
 These tools are intentionally curated for agent workflows and are not a 1:1 mapping
-to the underlying API. Meal-plan writes are intentionally not exposed.
+to the underlying API.
 
 **Read helpers:**
 - `get_meals_for_date(date)` - Return meal plan entries for a specific `YYYY-MM-DD` date with `meal_type_name` added.
@@ -42,6 +42,10 @@ to the underlying API. Meal-plan writes are intentionally not exposed.
 - `list_menu_items(menu_uid?)` - Return saved-menu items, optionally filtered by menu UID.
 
 **Writes (limited):**
+- `create_recipe(name, ingredients?, directions?, description?, notes?, servings?, prep_time?, cook_time?, categories?, cookbook_uid?, source?, source_url?)`
+  - Creates a full recipe record with defaults for omitted fields and returns its UID and submitted record. Ingredients and directions are newline-separated strings. Omit `cookbook_uid` for the default cookbook.
+- `update_recipe(uid, changes)`
+  - Fetches the current full recipe, applies only editable fields in `changes`, generates a new hash, and posts the full record. Identity, hash, creation time and photo metadata cannot be overwritten through `changes`; omitted fields stay as they were. `in_trash: true` soft-deletes a recipe.
 - `add_grocery_item(list_uid, name, quantity?, instruction?, purchased?, ingredient?, order_flag?, separate?, recipe_uid?)`
   - `list_uid` is required.
   - `ingredient` defaults to `name.lower()` when omitted.
@@ -57,6 +61,10 @@ to the underlying API. Meal-plan writes are intentionally not exposed.
 
 **Remote server (`paprika_mcp/remote.py`):**
 - Hosted variant for claude.ai connectors. Its tools are task-shaped (implemented in `paprika_mcp/tasks.py`) rather than one per endpoint:
+  - `create_recipe(...)` and `update_recipe(uid, changes)`: same full-record creation and selective update behavior as the local MCP server. Creation accepts `name`, `ingredients`, `directions`, `description`, `notes`, `servings`, `prep_time`, `cook_time`, `categories`, `cookbook_uid`, `source`, and `source_url`; only `name` is required. `get_recipe(uid)` reads a write immediately; hosted `find_recipes` can lag until the next index sync.
+  - `list_cookbooks()`, `create_cookbook(name, order_flag=0)`, and `list_categories(cookbook_uid?)`: expose cookbook management and category browsing. The default cookbook's categories have a null `cookbook_uid` in Paprika's sync response.
+  - `list_saved_searches()` and `save_saved_search(name, rules, sort_order=0, order_flag=0, uid?)`: inspect, create and update saved searches. Pass an existing UID to update; `rules` needs `match` (`all` or `any`) and `nodes` (list).
+  - `list_menus()`, `list_menu_items(menu_uid?)`, `create_menu(name, days, notes="", order_flag=0)`, and `add_menu_item(menu_uid, name, day, recipe_uid?, order_flag=0, type_uid="", scale?, is_ingredient=false)`: browse and build reusable saved menus. Menu item day is one-based.
   - `get_week_plan(start_date?, days=7)`: meals grouped by day in breakfast/lunch/dinner/snack order, with empty days and soft-deleted meals left out. `start_date` defaults to the server's UTC date, so callers should pass the user's local date. Unknown numeric meal types show as `Other`.
   - `find_recipes(query?, ingredients?, category?, cookbook?, favorites_only?, limit=20)`: searches the per-user summary index without waiting for indexing. With durable indexing configured, OAuth code exchange starts a Cloudflare Workflow, and every search reloads the encrypted KV checkpoint. The Workflow reads Paprika's `recipes` sync-status change counter. On a change, it lists `{uid, hash}` stubs, removes deleted recipes, fetches only new or changed details in paced batches of eight, and checkpoints each batch. A daily 03:00 UTC trigger runs this check independently of MCP requests and FastMCP hosted process lifetimes. If the counter is unchanged, the Workflow renews the index expiration without fetching recipes. While recipes remain, the result carries a `note` with the indexed and pending counts. The index is encrypted with AES-GCM under a per-account key derived from `PAPRIKA_MCP_INDEX_SECRET` and stored for 90 days after its last successful sync. Without the Workflow configuration, the request-triggered in-process indexer is used. Query words must all appear in the name; every `ingredients` term must appear in ingredient text. `category` and `cookbook` match names case-insensitively; trashed recipes are excluded. Results rank names starting with the query first, then by rating.
   - `find_recipes_using(ingredients, exclude_recipe_uids?, limit=10)`: read-only search for recipes using **any** named ingredient. Matches whole ingredient phrases with simple singular/plural handling and returns `ingredients`, `total_matches`, and `recipes` with `uid`, `name`, `matched_ingredients` (each with `ingredient` and `recipe_lines`), and `reason`. Excluded recipe UIDs and trashed recipes are omitted. Ranks more matched ingredients first, then rating and name. `limit` is 1–50.

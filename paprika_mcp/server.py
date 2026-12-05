@@ -107,6 +107,36 @@ def get_recipe(uid: str) -> dict:
 
 
 @mcp.tool()
+def create_recipe(
+    name: str, ingredients: str = "", directions: str = "",
+    description: str = "", notes: str = "", servings: str = "",
+    prep_time: str = "", cook_time: str = "", categories: list[str] | None = None,
+    cookbook_uid: str | None = None, source: str = "", source_url: str = "",
+) -> dict:
+    """Create a recipe. Use list_cookbooks for an optional cookbook_uid.
+
+    Ingredients and directions are newline-separated text. Omit cookbook_uid
+    for the default cookbook. Returns the complete saved recipe and its UID.
+    """
+    return _client().create_recipe(
+        name, ingredients, directions, description, notes, servings,
+        prep_time, cook_time, categories, cookbook_uid, source, source_url,
+    )
+
+
+@mcp.tool()
+def update_recipe(uid: str, changes: dict) -> dict:
+    """Update selected recipe fields without losing the other fields.
+
+    Fetches the complete current recipe, applies changes, and sends the full
+    record required by Paprika. Use get_recipe to inspect the recipe first.
+    Editable fields include name, ingredients, directions, notes, categories,
+    cookbook_uid, times, rating, favorite and in_trash.
+    """
+    return _client().update_recipe(uid, changes)
+
+
+@mcp.tool()
 def find_recipes_using(
     ingredients: list[str], exclude_recipe_uids: list[str] | None = None, limit: int = 10,
 ) -> dict:
