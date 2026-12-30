@@ -2,7 +2,7 @@
 
 This document contains real API request/response examples for both Paprika Recipe Manager and Skylight Calendar APIs. This serves as the authoritative reference for API structure and prevents dependency on code comments.
 
-For high-level implementation patterns and sync logic, refer to `./CLAUDE.md`.
+For high-level implementation patterns and sync logic, refer to `./AGENTS.md`.
 
 ---
 
